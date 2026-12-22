@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; object-src 'none'; frame-src 'none';">
+<title>FlashNest · 小游戏盒</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="fnLogoGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3bdb7f"/>
+      <stop offset="0.55" stop-color="#1eae56"/>
+      <stop offset="1" stop-color="#0c7a3a"/>
+    </linearGradient>
+    <linearGradient id="fnLogoShine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+        <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#fnLogoGrad)"/>
+        <rect x="2" y="2" width="60" height="32" rx="17" fill="url(#fnLogoShine)"/>
+        <path d="M18 16h23v9H29.5v6.5H39v8.5h-9.5V48H18V16Z" fill="#fff"/>
+        <path d="M43 38.5v10.2a.7.7 0 0 0 1.06.6l8.2-5.1a.7.7 0 0 0 0-1.2l-8.2-5.1a.7.7 0 0 0-1.06.6Z" fill="#ffe08a"/>
+      </svg>
+      <div class="brand-text">
+        <div class="brand-name">FlashNest</div>
+        <div class="brand-sub">小游戏盒</div>
+      </div>
+    </div>
+
+    <nav class="nav" aria-label="主导航">
+      <button class="nav-item active" data-nav="home" type="button">
+        <span class="nav-ico" data-ico="home"></span>
+        <span class="nav-label">首页</span>
+      </button>
+      <button class="nav-item" data-nav="local" type="button">
+        <span class="nav-ico" data-ico="grid"></span>
+        <span class="nav-label">本地游戏</span>
+        <span class="nav-badge" id="nav-count">0</span>
+      </button>
+      <button class="nav-item" data-nav="online" type="button">
+        <span class="nav-ico" data-ico="compass"></span>
+        <span class="nav-label">在线游戏</span>
+        <span class="nav-pill"><i></i>嗅探</span>
+      </button>
+      <div class="nav-divider"></div>
+      <button class="nav-item" data-nav="settings" type="button">
+        <span class="nav-ico" data-ico="settings"></span>
+        <span class="nav-label">设置</span>
+      </button>
+    </nav>
+
+    <div class="side-spacer"></div>
+
+    <button class="side-tip" id="side-tip-online" type="button">
+      <span class="side-tip-glow"></span>
+      <span class="side-tip-ico" data-ico="sparkles"></span>
+      <span class="side-tip-title">把童年收进本地</span>
+      <span class="side-tip-desc">保存一次，之后点开就能玩，不用再等加载。</span>
+      <span class="side-tip-link">去在线逛逛 <span data-ico="arrowRight"></span></span>
+    </button>
+
+    <div class="side-storage">
+      <div class="side-storage-row">
+        <span>本地占用</span>
+        <strong id="side-size">0 MB</strong>
+      </div>
+      <div class="storage-bar"><i id="side-size-bar" style="width:0%"></i></div>
+      <div class="side-storage-note"><span data-ico="shield"></span>数据只保存在这台电脑</div>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <section class="page active" id="page-home" data-page="home">
+      <div id="home-content"></div>
+    </section>
+
+    <section class="page" id="page-local" data-page="local">
+      <div class="page-inner">
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">LOCAL LIBRARY</div>
+            <h1>本地游戏</h1>
+            <p id="local-subtitle">已经收进本地的小游戏，断网也能直接开玩。</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-white" id="btn-import-swf" type="button"><span data-ico="upload"></span>导入 SWF</button>
+            <button class="btn btn-primary" id="btn-local-online" type="button"><span data-ico="compass"></span>去在线找游戏</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-top">
+            <div class="search-field">
+              <span class="search-ico" data-ico="search"></span>
+              <input id="local-search" type="text" placeholder="搜索本地游戏名称…" autocomplete="off" spellcheck="false">
+              <button class="field-clear" id="local-search-clear" type="button" hidden aria-label="清空搜索"><span data-ico="close"></span></button>
+            </div>
+            <div class="toolbar-meta" id="local-result-count"></div>
+            <label class="sort-wrap">
+              <span>排序</span>
+              <select id="local-sort" aria-label="排序方式">
+                <option value="recent">最近启动</option>
+                <option value="added">最近保存</option>
+                <option value="plays">启动次数</option>
+                <option value="name">名称</option>
+                <option value="size">文件大小</option>
+              </select>
+            </label>
+          </div>
+          <div class="chips-row" id="local-chips"></div>
+        </div>
+
+        <div id="local-body"></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-online" data-page="online">
+      <div class="online-inner">
+        <div class="page-head compact">
+          <div>
+            <div class="eyebrow">ONLINE &amp; SNIFF</div>
+            <h1>在线游戏</h1>
+            <p>在应用里逛 4399、7k7k；页面加载到的 Flash 游戏会被自动嗅探，一键收进本地。</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-white" id="btn-parse-current" type="button"><span data-ico="scan"></span>解析当前页</button>
+          </div>
+        </div>
+
+        <div class="online-layout">
+          <section class="browser-card">
+            <div class="browser-bar">
+              <button class="icon-btn" id="wb-back" type="button" title="后退" disabled><span data-ico="chevronLeft"></span></button>
+              <button class="icon-btn" id="wb-forward" type="button" title="前进" disabled><span data-ico="chevronRight"></span></button>
+              <button class="icon-btn" id="wb-reload" type="button" title="刷新"><span data-ico="refresh"></span></button>
+              <button class="icon-btn" id="wb-home" type="button" title="回到 4399 首页"><span data-ico="home"></span></button>
+              <div class="address-box">
+                <span class="address-ico" data-ico="lock"></span>
+                <input id="wb-address" type="text" placeholder="输入网址，或直接粘贴游戏页链接…" autocomplete="off" spellcheck="false">
+                <button class="addr-go" id="wb-go" type="button">打开</button>
+              </div>
+              <button class="icon-btn" id="wb-external" type="button" title="在系统浏览器中打开"><span data-ico="external"></span></button>
+            </div>
+            <div class="site-tabs">
+              <div class="site-tabs-list" id="site-tabs">
+                <button class="site-tab" data-url="https://www.4399.com/" type="button">4399 小游戏</button>
+                <button class="site-tab" data-url="https://www.7k7k.com/" type="button">7k7k</button>
+                <button class="site-tab" data-url="https://www.17yy.com/" type="button">17yy</button>
+                <button class="site-tab" data-url="https://www.7724.com/" type="button">7724</button>
+              </div>
+              <span class="sniff-state"><i></i>内置嗅探已开启</span>
+            </div>
+            <div class="webview-wrap">
+              <div class="online-start" id="online-start">
+                <div class="online-start-art"><span data-ico="compass"></span></div>
+                <h3>从这里开始逛小游戏站</h3>
+                <p>点一个站点快速打开，或者在上方地址栏粘贴游戏链接。不需要玩到游戏，页面里的 Flash 地址也会被自动识别。</p>
+                <div class="online-start-grid">
+                  <button class="start-site" data-url="https://www.4399.com/" type="button">
+                    <span class="start-site-mark mark-4399">4399</span>
+                    <span><strong>4399 小游戏</strong><em>经典 Flash 与双人小游戏</em></span>
+                  </button>
+                  <button class="start-site" data-url="https://www.7k7k.com/" type="button">
+                    <span class="start-site-mark mark-7k7k">7k7k</span>
+                    <span><strong>7k7k 小游戏</strong><em>冒险、益智、女生小游戏</em></span>
+                  </button>
+                  <button class="start-site" data-url="https://www.17yy.com/" type="button">
+                    <span class="start-site-mark mark-17yy">17</span>
+                    <span><strong>17yy 小游戏</strong><em>经典 Flash 合集</em></span>
+                  </button>
+                  <button class="start-site" data-url="https://www.7724.com/" type="button">
+                    <span class="start-site-mark mark-7724">77</span>
+                    <span><strong>7724 小游戏</strong><em>更多经典小游戏站</em></span>
+                  </button>
+                </div>
+              </div>
+              <div class="webview-loading" id="webview-loading">
+                <div class="progress-line"></div>
+                <div class="webview-loading-inner"><span class="spinner"></span><span>正在打开页面…</span></div>
+              </div>
+              <webview id="game-webview" partition="persist:online"></webview>
+            </div>
+          </section>
+
+          <aside class="sniff-panel">
+            <div class="sniff-head">
+              <div class="sniff-title">
+                <span class="sniff-ico" data-ico="radar"></span>
+                <div>
+                  <h3>嗅探结果 <span class="count-badge" id="sniff-count">0</span></h3>
+                  <p>自动抓取页面加载的 .swf 文件</p>
+                </div>
+              </div>
+              <button class="text-btn" id="sniff-clear" type="button">清空</button>
+            </div>
+            <div class="sniff-list" id="sniff-list"></div>
+            <div class="sniff-foot"><span data-ico="shield"></span>嗅探只读取游戏文件地址，不会上传任何数据</div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-settings" data-page="settings">
+      <div id="settings-content"></div>
+    </section>
+  </main>
+</div>
+
+<div id="modal-root"></div>
+<div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+<div id="drop-overlay" class="drop-overlay" aria-hidden="true">
+  <div class="drop-box">
+    <div class="drop-ico"><span data-ico="upload" data-size="34"></span></div>
+    <h3>松开鼠标，导入 SWF 游戏</h3>
+    <p>文件会被复制到 FlashNest 的本地游戏库</p>
+  </div>
+</div>
+
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

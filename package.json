@@ -1,0 +1,118 @@
+{
+  "name": "flashnest",
+  "productName": "FlashNest",
+  "version": "0.1.0",
+  "description": "FlashNest 小游戏盒 —— 把 4399、7k7k 上的经典 Flash 小游戏保存到本地，离线也能随时开玩。",
+  "main": "src/main/main.js",
+  "author": "FlashNest Contributors",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "test": "node --test tests/swf.test.js tests/html.test.js tests/store.test.js",
+    "test:e2e": "node scripts/e2e.js",
+    "icons": "node scripts/make-icons.js",
+    "screenshots": "node scripts/capture-screenshots.js",
+    "pack": "electron-builder --dir",
+    "dist:mac": "electron-builder --mac dmg zip",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:linux": "electron-builder --linux AppImage",
+    "pack:mac": "electron-builder --mac dir"
+  },
+  "devDependencies": {
+    "@ruffle-rs/ruffle": "0.8.0",
+    "electron": "31.7.7",
+    "electron-builder": "26.18.0",
+    "playwright-core": "1.66.1",
+    "png-to-ico": "3.0.1",
+    "sharp": "0.34.4"
+  },
+  "build": {
+    "appId": "com.flashnest.app",
+    "productName": "FlashNest",
+    "copyright": "Copyright © 2026 FlashNest Contributors",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!src/vendor/ruffle/LICENSE_*",
+      "!**/*.map",
+      "!**/.DS_Store"
+    ],
+    "asar": true,
+    "compression": "normal",
+    "mac": {
+      "category": "public.app-category.games",
+      "icon": "build/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "FlashNest ${version}"
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "FlashNest",
+      "artifactName": "${productName}-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-win-${arch}-portable.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Game",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-${version}-linux-${arch}.${ext}"
+    }
+  }
+}

@@ -1,0 +1,1683 @@
+/* global window, document, Image, FormData, FileReader */
+(function () {
+  'use strict';
+
+  const api = window.flashnest;
+  const icon = window.icon;
+
+  const WEBVIEW_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const DEFAULT_ONLINE = 'https://www.4399.com/';
+  const GITHUB_URL = 'https://github.com/gwjczwy/flashnest';
+  const CATEGORY_ORDER = ['冒险', '益智', '动作', '射击', '双人', '解谜', '体育', '休闲', '策略', '女生', '装扮', '格斗', '塔防', '棋牌', '经营', '养成', '音乐', '搞笑', '儿童', '其他'];
+  const COVER_THEMES = [
+    ['#1f9d55', '#0d6b3a', '#8ff0b2'],
+    ['#e07b39', '#a8461c', '#ffd7a8'],
+    ['#2f7ed8', '#174a8c', '#a9d5ff'],
+    ['#8b5cf6', '#4c2ba8', '#d8c6ff'],
+    ['#e05263', '#8f2334', '#ffc6ce'],
+    ['#0f9b8e', '#075e58', '#a6f4eb'],
+    ['#c58b16', '#7a4f06', '#ffe6a3'],
+  ];
+
+  const state = {
+    games: [],
+    prefs: {},
+    stats: { count: 0, totalBytes: 0, playCount: 0 },
+    runtimes: { players: [], browsers: [] },
+    appInfo: {},
+    serverBase: '',
+    page: 'home',
+    localQuery: '',
+    localCategory: '全部',
+    localSort: 'recent',
+    openMenuId: null,
+    sniffItems: [],
+    sniffSaving: new Set(),
+    sniffSaved: {},
+    pendingOnlineUrl: null,
+    onlineBootstrapped: false,
+    onlineLoaded: false,
+    webviewReady: false,
+    onlineCurrentUrl: '',
+    lastSavedOnlineUrl: '',
+    modalDraft: null,
+    modalCover: '',
+    modalLocked: false,
+    parsing: false,
+  };
+
+  // ---------------------------------------------------------------------------
+  // 基础工具
+  // ---------------------------------------------------------------------------
+
+  const $ = (selector, root) => (root || document).querySelector(selector);
+  const $$ = (selector, root) => Array.from((root || document).querySelectorAll(selector));
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function cssUrl(url) {
+    return String(url || '').replace(/"/g, '%22').replace(/'/g, '%27').replace(/\)/g, '%29').replace(/\s/g, '%20');
+  }
+
+  function formatBytes(bytes) {
+    const p = sizeParts(bytes);
+    return p.value + ' ' + p.unit;
+  }
+
+  function sizeParts(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    const KB = 1024;
+    const MB = KB * 1024;
+    const GB = MB * 1024;
+    if (n >= GB) return { value: (n / GB).toFixed(1).replace(/\.0$/, ''), unit: 'GB' };
+    if (n >= MB) return { value: (n / MB).toFixed(1).replace(/\.0$/, ''), unit: 'MB' };
+    if (n >= KB) return { value: (n / KB).toFixed(n >= 100 * KB ? 0 : 1).replace(/\.0$/, ''), unit: 'KB' };
+    return { value: String(n), unit: 'B' };
+  }
+
+  function formatRelative(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const startThat = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const days = Math.round((startToday - startThat) / 86400000);
+    if (days <= 0) return '今天';
+    if (days === 1) return '昨天';
+    if (days < 7) return days + ' 天前';
+    return (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  }
+
+  function hashString(value) {
+    let h = 0;
+    for (let i = 0; i < value.length; i++) h = ((h << 5) - h + value.charCodeAt(i)) | 0;
+    return Math.abs(h);
+  }
+
+  function placeholderCover(title, category) {
+    const text = Array.from(String(title || '游').trim())[0] || '游';
+    const h = hashString(String(title || '') + String(category || ''));
+    const theme = COVER_THEMES[h % COVER_THEMES.length];
+    const rotate = 12 + (h % 5) * 7;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${theme[0]}"/><stop offset="1" stop-color="${theme[1]}"/></linearGradient>
+        <radialGradient id="r" cx="0.78" cy="0.16" r="0.72"><stop offset="0" stop-color="${theme[2]}" stop-opacity="0.65"/><stop offset="1" stop-color="${theme[2]}" stop-opacity="0"/></radialGradient>
+      </defs>
+      <rect width="256" height="256" rx="56" fill="url(#g)"/><rect width="256" height="256" rx="56" fill="url(#r)"/>
+      <g transform="rotate(${rotate} 128 128)" opacity="0.16" fill="none" stroke="#fff" stroke-width="18"><rect x="34" y="34" width="188" height="188" rx="40"/><rect x="74" y="74" width="108" height="108" rx="24"/></g>
+      <circle cx="48" cy="208" r="7" fill="#fff" opacity="0.35"/><circle cx="212" cy="54" r="10" fill="#fff" opacity="0.22"/><circle cx="216" cy="196" r="4" fill="#fff" opacity="0.4"/>
+      <text x="122" y="154" text-anchor="middle" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="104" font-weight="800" fill="#fff">${escapeHtml(text)}</text>
+      <text x="128" y="218" text-anchor="middle" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="16" font-weight="600" letter-spacing="2" fill="#fff" opacity="0.72">${escapeHtml(category || 'Flash 小游戏')}</text>
+    </svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+
+  function logoMark(className) {
+    return `<svg class="${className || ''}" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#fnLogoGrad)"/>
+      <rect x="2" y="2" width="60" height="32" rx="17" fill="url(#fnLogoShine)"/>
+      <path d="M18 16h23v9H29.5v6.5H39v8.5h-9.5V48H18V16Z" fill="#fff"/>
+      <path d="M43 38.5v10.2a.7.7 0 0 0 1.06.6l8.2-5.1a.7.7 0 0 0 0-1.2l-8.2-5.1a.7.7 0 0 0-1.06.6Z" fill="#ffe08a"/>
+    </svg>`;
+  }
+
+  function hydrateIcons(root) {
+    $$('[data-ico]', root || document).forEach((el) => {
+      el.innerHTML = icon(el.dataset.ico, Number(el.dataset.size) || 18);
+    });
+  }
+
+  function coverSrc(game) {
+    return `${state.serverBase}/cover/${encodeURIComponent(game.id)}?v=${encodeURIComponent(game.coverFile || 'ph')}`;
+  }
+
+  function looksLikeUrl(text) {
+    const value = String(text || '').trim();
+    if (!value || /\s/.test(value)) return false;
+    return /^https?:\/\//i.test(value) || /^[\w-]+(\.[\w-]+)+(\/.*)?$/i.test(value);
+  }
+
+  function normalizeNavInput(raw) {
+    let value = String(raw || '').trim();
+    if (!value) return '';
+    const shortcuts = {
+      '4399': 'https://www.4399.com/',
+      '7k7k': 'https://www.7k7k.com/',
+      '17yy': 'https://www.17yy.com/',
+      '7724': 'https://www.7724.com/',
+    };
+    if (shortcuts[value.toLowerCase()]) return shortcuts[value.toLowerCase()];
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = 'https://' + value;
+    try {
+      const u = new URL(value);
+      if (!/^https?:$/i.test(u.protocol)) return '';
+      return u.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  function prettyHost(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./i, '');
+    } catch {
+      return '';
+    }
+  }
+
+  async function resolvePreviewCover(url, title, category) {
+    const fallback = placeholderCover(title, category);
+    if (!url || !/^https?:\/\//i.test(url)) return fallback;
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        resolve(ok ? url : fallback);
+      };
+      const img = new Image();
+      img.onload = () => finish(true);
+      img.onerror = () => finish(false);
+      img.src = encodeURI(url);
+      setTimeout(() => finish(false), 3200);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 轻提示与弹窗
+  // ---------------------------------------------------------------------------
+
+  function showToast(message, type) {
+    const stack = $('#toast-stack');
+    if (!stack) return;
+    const kind = type || 'success';
+    const iconName = kind === 'error' ? 'alert' : kind === 'info' ? 'info' : 'checkCircle';
+    const el = document.createElement('div');
+    el.className = 'toast ' + kind;
+    el.innerHTML = `${icon(iconName, 17)}<span>${escapeHtml(message)}</span>`;
+    stack.appendChild(el);
+    while (stack.children.length > 4) stack.removeChild(stack.firstElementChild);
+    setTimeout(() => {
+      el.classList.add('out');
+      setTimeout(() => el.remove(), 260);
+    }, kind === 'error' ? 4200 : 2800);
+  }
+
+  function openModal(html, className) {
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${className || ''}" role="dialog" aria-modal="true">${html}</div></div>`;
+    const backdrop = root.firstElementChild;
+    backdrop.addEventListener('mousedown', (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+    $$('[data-close]', root).forEach((btn) => btn.addEventListener('click', closeModal));
+  }
+
+  function closeModal() {
+    if (state.modalLocked) return;
+    $('#modal-root').innerHTML = '';
+    state.modalDraft = null;
+    state.modalCover = '';
+  }
+
+  function setButtonBusy(btn, label) {
+    if (!btn) return () => {};
+    const original = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner"></span>${escapeHtml(label || '处理中…')}`;
+    return () => {
+      btn.disabled = false;
+      btn.innerHTML = original;
+    };
+  }
+
+  function copyText(text) {
+    // 仅用于欢迎页的提示；不涉及剪贴板读取
+    return String(text || '');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 状态同步
+  // ---------------------------------------------------------------------------
+
+  async function refreshState() {
+    const res = await api.getState();
+    if (!res || !res.ok) {
+      showToast('读取本地库失败，请重启应用再试', 'error');
+      return;
+    }
+    applyState(res);
+  }
+
+  function applyState(res) {
+    state.games = Array.isArray(res.games) ? res.games : [];
+    state.prefs = res.prefs || {};
+    state.stats = res.stats || state.stats;
+    state.runtimes = res.runtimes || state.runtimes;
+    state.appInfo = res.appInfo || state.appInfo;
+    if (res.serverBase) state.serverBase = res.serverBase;
+    renderSidebar();
+    if (state.page === 'home') renderHome();
+    else if (state.page === 'local') renderLocal();
+    else if (state.page === 'online') renderOnlineDynamic();
+    else if (state.page === 'settings') renderSettings();
+  }
+
+  function renderSidebar() {
+    const count = state.games.length;
+    const navCount = $('#nav-count');
+    if (navCount) navCount.textContent = String(count);
+    const size = formatBytes(state.stats.totalBytes);
+    const sideSize = $('#side-size');
+    if (sideSize) sideSize.textContent = size;
+    const bar = $('#side-size-bar');
+    if (bar) {
+      const pct = state.stats.totalBytes > 0 ? Math.max(4, Math.min(100, (state.stats.totalBytes / (200 * 1024 * 1024)) * 100)) : 0;
+      bar.style.width = pct + '%';
+    }
+  }
+
+  function recordGameUpdate(updated) {
+    if (!updated) return;
+    const idx = state.games.findIndex((g) => g.id === updated.id);
+    if (idx >= 0) state.games[idx] = updated;
+    state.stats = {
+      ...state.stats,
+      count: state.games.length,
+      playCount: state.games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0),
+      totalBytes: state.games.reduce((sum, g) => sum + (Number(g.size) || 0), 0),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 导航
+  // ---------------------------------------------------------------------------
+
+  function go(page, options) {
+    const opts = options || {};
+    const target = ['home', 'local', 'online', 'settings'].includes(page) ? page : 'home';
+    state.page = target;
+    state.openMenuId = null;
+    $$('.page').forEach((p) => p.classList.toggle('active', p.dataset.page === target));
+    $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.nav === target));
+    const activePage = $('#page-' + target);
+    if (activePage) activePage.scrollTop = 0;
+
+    if (target === 'home') renderHome();
+    else if (target === 'local') renderLocal();
+    else if (target === 'online') enterOnline();
+    else if (target === 'settings') renderSettings();
+
+    if (!opts.skipSave) {
+      api.updatePrefs({ lastPage: target }).then((res) => {
+        if (res && res.ok) state.prefs = res.prefs;
+      }).catch(() => {});
+    }
+  }
+
+  function openOnlineUrl(url) {
+    state.pendingOnlineUrl = url || null;
+    go('online');
+  }
+
+  function enterOnline() {
+    renderOnlineDynamic();
+    if (state.pendingOnlineUrl) {
+      const target = state.pendingOnlineUrl;
+      state.pendingOnlineUrl = null;
+      navigateWebview(target);
+      return;
+    }
+    if (!state.onlineBootstrapped) {
+      navigateWebview(state.prefs.lastOnlineUrl || DEFAULT_ONLINE);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 首页
+  // ---------------------------------------------------------------------------
+
+  function renderHome() {
+    const host = $('#home-content');
+    if (!host) return;
+    const games = state.games;
+    const hasGames = games.length > 0;
+    const recent = recentGames(games).slice(0, 5);
+    const size = sizeParts(state.stats.totalBytes);
+    const playCount = games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0);
+
+    const recentHtml = hasGames
+      ? `<div class="recent-grid">${recent.map(recentItemHtml).join('')}</div>`
+      : `<div class="recent-empty">
+          <div class="recent-empty-art">${icon('gift', 27)}</div>
+          <h3>本地库还是空的</h3>
+          <p>在「在线游戏」里逛 4399、7k7k，或者直接粘贴一个游戏页链接；保存过的游戏会排在这里，下次点开就能玩。</p>
+          <div class="recent-empty-actions">
+            <button class="btn btn-primary btn-sm" data-action="go-online" type="button">${icon('compass')}去在线找游戏</button>
+            <button class="btn btn-white btn-sm" data-action="import-swf" type="button">${icon('upload')}导入本地 SWF</button>
+          </div>
+        </div>`;
+
+    host.innerHTML = `
+      <section class="hero-card">
+        <div class="hero-inner">
+          ${logoMark('hero-logo')}
+          <h1>${hasGames ? '想玩的那一关，一直都在。' : '把童年小游戏，收进本地抽屉。'}</h1>
+          <p class="hero-sub">${hasGames
+            ? `本地已经收藏了 <b>${games.length}</b> 款小游戏。想重温旧游戏，粘贴游戏页链接就能继续收；也可以直接搜索本地库。`
+            : '在 4399、7k7k 看到喜欢的 Flash 小游戏，一键保存到本地；下次打开，不用再等加载。'}</p>
+          <form id="hero-form" class="hero-search-row" autocomplete="off">
+            <div class="hero-search">
+              ${icon('search', 19)}
+              <input id="hero-input" type="text" placeholder="搜索本地游戏，或粘贴小游戏网址…" autocomplete="off" spellcheck="false" aria-label="搜索本地游戏或粘贴网址">
+              <button class="hero-clear" id="hero-clear" type="button" hidden aria-label="清空">${icon('close', 13)}</button>
+            </div>
+            <button class="hero-search-btn" id="hero-submit" type="submit">${icon('search')}搜索</button>
+          </form>
+          <div class="hero-hint">
+            ${icon('shield')} 支持 <b>4399</b>、<b>7k7k</b><span class="sep"></span>粘贴任意小游戏页链接<span class="sep"></span>自动识别 SWF 加载器<span class="sep"></span>直接输入文字可搜本地库
+          </div>
+        </div>
+      </section>
+
+      <section class="home-card recent-card">
+        <div class="section-head">
+          <h2>最近启动 <small>${hasGames ? '接着上次的进度继续' : '你的本地游戏会出现在这里'}</small></h2>
+          ${hasGames ? `<button class="link-btn" data-action="go-local" type="button">全部游戏 ${icon('arrowRight', 14)}</button>` : ''}
+        </div>
+        ${recentHtml}
+      </section>
+
+      <div class="home-bottom">
+        <section class="home-card">
+          <div class="section-head">
+            <h2>在线站点 <small>边逛边嗅探</small></h2>
+            <button class="link-btn" data-action="go-online" type="button">打开在线游戏 ${icon('arrowRight', 14)}</button>
+          </div>
+          <div class="site-list">
+            <button class="site-row" data-action="open-site" data-url="https://www.4399.com/" type="button">
+              <span class="site-logo s4399">4399</span>
+              <span class="site-row-text"><strong>4399 小游戏</strong><span>双人、冒险、益智，经典 Flash 集中地</span></span>
+              <span class="site-row-tag">已适配</span>
+              <span class="site-row-arrow">${icon('chevronRight', 16)}</span>
+            </button>
+            <button class="site-row" data-action="open-site" data-url="https://www.7k7k.com/" type="button">
+              <span class="site-logo s7k7k">7k7k</span>
+              <span class="site-row-text"><strong>7k7k 小游戏</strong><span>冒险、解谜、女生小游戏，直接带 SWF 地址</span></span>
+              <span class="site-row-tag">已适配</span>
+              <span class="site-row-arrow">${icon('chevronRight', 16)}</span>
+            </button>
+            <button class="site-row" data-action="open-online" type="button">
+              <span class="site-logo sany">${icon('globe', 18)}</span>
+              <span class="site-row-text"><strong>其他小游戏网站</strong><span>粘贴任意网址，自动嗅探页面里的 Flash 游戏</span></span>
+              <span class="site-row-tag">自动嗅探</span>
+              <span class="site-row-arrow">${icon('chevronRight', 16)}</span>
+            </button>
+          </div>
+        </section>
+
+        <section class="home-card">
+          <div class="section-head">
+            <h2>收藏概览 <small>只保存在这台电脑</small></h2>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-tile"><div class="stat-num">${games.length}<small>款</small></div><div class="stat-label">本地游戏</div></div>
+            <div class="stat-tile"><div class="stat-num">${escapeHtml(size.value)}<small>${escapeHtml(size.unit)}</small></div><div class="stat-label">已占空间</div></div>
+            <div class="stat-tile"><div class="stat-num">${playCount}<small>次</small></div><div class="stat-label">累计启动</div></div>
+          </div>
+          <div class="stats-note">${icon('info', 14)}<span>保存的就是当时那一版游戏，站点之后下架或改版，也不影响本地启动。</span></div>
+        </section>
+      </div>`;
+  }
+
+  function recentGames(games) {
+    return games.slice().sort((a, b) => {
+      const ta = new Date(a.lastPlayedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.lastPlayedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    });
+  }
+
+  function recentItemHtml(game) {
+    const cover = coverSrc(game);
+    const meta = game.playCount > 0 ? `启动 ${game.playCount} 次` : '还没启动';
+    return `<button class="recent-item" data-action="play" data-id="${escapeHtml(game.id)}" type="button" title="启动 ${escapeHtml(game.title)}">
+      <span class="recent-cover" style="background-image:url('${escapeHtml(cover)}')">
+        <span class="recent-play">${icon('play', 24)}</span>
+      </span>
+      <span class="recent-title">${escapeHtml(game.title)}</span>
+      <span class="recent-meta">${meta}</span>
+    </button>`;
+  }
+
+  async function handleHeroSearch() {
+    if (state.parsing) return;
+    const input = $('#hero-input');
+    if (!input) return;
+    const value = input.value.trim();
+    if (!value) {
+      state.localQuery = '';
+      state.localCategory = '全部';
+      go('local');
+      return;
+    }
+    if (looksLikeUrl(value)) {
+      const btn = $('#hero-submit');
+      const restore = setButtonBusy(btn, '解析中…');
+      $('#hero-clear').hidden = true;
+      await parseUrlWithFeedback(value, null);
+      restore();
+      if ($('#hero-input')) $('#hero-clear').hidden = !$('#hero-input').value;
+      return;
+    }
+    state.localQuery = value;
+    state.localCategory = '全部';
+    go('local');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 解析流程
+  // ---------------------------------------------------------------------------
+
+  async function parseUrlWithFeedback(rawUrl, btn) {
+    if (state.parsing) return;
+    const url = String(rawUrl || '').trim();
+    if (!url) {
+      showToast('先粘贴一个小游戏页面链接', 'info');
+      return;
+    }
+    state.parsing = true;
+    const restore = btn ? setButtonBusy(btn, '解析中…') : null;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.parseUrl(url);
+      if (!res || !res.ok) {
+        showParseError(res && res.error);
+        return;
+      }
+      await openParseModal(res.draft);
+    } catch (error) {
+      showToast('解析过程中出了点问题：' + (error && error.message ? error.message : '未知错误'), 'error');
+    } finally {
+      state.parsing = false;
+      if (restore) restore();
+    }
+  }
+
+  function showParseError(error) {
+    const code = (error && error.code) || 'UNKNOWN';
+    const message = (error && error.message) || '解析没有成功，请稍后再试。';
+    let title = '解析没有成功';
+    let kicker = '没有找到游戏';
+    let tips = '小提示：先点进具体游戏详情页再试；不少新游戏是 HTML5 或 Unity 制作，本身不是 Flash，因此不能被 Flash 播放器保存到本地。';
+    if (code === 'INVALID_URL') {
+      title = '这个链接好像不完整';
+      kicker = '链接有误';
+      tips = '正确的游戏页链接一般以 https:// 开头，例如 https://www.4399.com/flash/17826.htm 。';
+    } else if (code === 'UNSUPPORTED_PAGE' || code === 'NO_SWF') {
+      title = '没有在这个页面找到 Flash 游戏';
+      tips = '可能是 HTML5 新游戏、游戏专题页，或者需要登录后才能看到游戏。先点进具体游戏页再解析；也可以直接在在线页面里浏览，加载到的 .swf 会被自动嗅探。';
+    } else if (code === 'NETWORK' || code === 'TIMEOUT' || code === 'HTTP_ERROR') {
+      title = '页面没有打开';
+      kicker = '网络问题';
+      tips = '请确认网络连接正常、网址可以访问后再试。4399 等站点偶尔会限制访问频率，稍等片刻通常就能恢复。';
+    } else if (code === 'DOWNLOAD_FAILED') {
+      title = '找到了游戏，但下载没成功';
+      kicker = '下载失败';
+      tips = '游戏资源可能已经失效，或者站点限制了外部访问。可以稍后再试，或在在线页面里播放一次，让嗅探器捕获实际加载的 .swf。';
+    }
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker amber">${icon('info', 12)} ${escapeHtml(kicker)}</span>
+        <div class="notice-art amber">${icon('alert', 29)}</div>
+        <h2 class="modal-title">${escapeHtml(title)}</h2>
+        <p class="modal-desc">${escapeHtml(message)}</p>
+        <div class="parse-note">${icon('sparkles', 14)}<span>${escapeHtml(tips)}</span></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">知道了</button>
+          <button class="btn btn-primary" data-modal-action="go-online" type="button">${icon('compass')}去在线页看看</button>
+        </div>
+      </div>`);
+    const goOnlineBtn = $('#modal-root [data-modal-action="go-online"]');
+    if (goOnlineBtn) goOnlineBtn.addEventListener('click', () => { closeModal(); go('online'); });
+  }
+
+  async function openParseModal(draft) {
+    if (!draft) return;
+    state.modalDraft = draft;
+    const cover = await resolvePreviewCover(draft.coverUrl, draft.title, draft.category);
+    state.modalCover = cover;
+    const siteName = (draft.source && draft.source.siteName) || '小游戏网站';
+    const pageUrl = (draft.source && draft.source.pageUrl) || draft.swfUrl || '';
+    const chain = Array.isArray(draft.loaderChain) ? draft.loaderChain : [];
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker">${icon('sparkles', 12)} 解析成功 · 可以保存</span>
+        <div class="parse-top">
+          <div class="parse-cover" style="background-image:url('${escapeHtml(cssUrl(cover))}')"></div>
+          <div class="parse-info">
+            <h2 class="parse-title">${escapeHtml(draft.title)}</h2>
+            <div class="parse-tags">
+              <span class="tag-pill green">${icon('checkCircle', 12)} ${escapeHtml(siteName)}</span>
+              <span class="tag-pill">${escapeHtml(draft.category || '其他')}</span>
+              <span class="tag-pill">${escapeHtml(formatBytes(draft.size))}</span>
+              <span class="tag-pill">${Number(draft.width) || 800} × ${Number(draft.height) || 600}</span>
+            </div>
+          </div>
+        </div>
+        <div class="parse-source">
+          <div class="parse-source-row"><span>来源页面</span><code title="${escapeHtml(pageUrl)}">${escapeHtml(pageUrl)}</code></div>
+          <div class="parse-source-row"><span>游戏文件</span><code title="${escapeHtml(draft.swfUrl || '')}">${escapeHtml(draft.swfUrl || '')}</code></div>
+          ${chain.length > 1 ? `<div class="parse-source-row"><span>加载器</span><code title="${escapeHtml(chain.join(' → '))}">已自动穿过 ${chain.length} 层加载器，定位到真正的游戏文件</code></div>` : ''}
+        </div>
+        <div class="parse-note">${icon('shield', 14)}<span>保存时会把 SWF 和封面复制到本地，之后不依赖原站点，也不需要每次重新加载。</span></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">取消</button>
+          <span class="spacer"></span>
+          <button class="btn btn-white" data-modal-action="save-only" type="button">${icon('download')}仅保存到本地</button>
+          <button class="btn btn-primary" data-modal-action="save-play" type="button">${icon('play')}保存并启动</button>
+        </div>
+      </div>`, 'wide');
+    $$('#modal-root [data-modal-action]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const playAfter = btn.dataset.modalAction === 'save-play';
+        await saveDraftFromModal(playAfter, btn);
+      });
+    });
+  }
+
+  async function saveDraftFromModal(playAfter, triggerBtn) {
+    const draft = state.modalDraft;
+    if (!draft || state.modalLocked) return;
+    state.modalLocked = true;
+    const allButtons = $$('#modal-root .modal-actions .btn');
+    const restore = setButtonBusy(triggerBtn, playAfter ? '保存并启动…' : '正在保存…');
+    allButtons.forEach((b) => { if (b !== triggerBtn) b.disabled = true; });
+    try {
+      const res = await api.saveDraft({ token: draft.token, draft });
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '保存失败，请稍后再试', 'error');
+        restore();
+        allButtons.forEach((b) => { b.disabled = false; });
+        state.modalLocked = false;
+        return;
+      }
+      const game = res.game;
+      state.modalLocked = false;
+      closeModal();
+      await refreshState();
+      showToast(res.duplicate ? `「${game.title}」已经在本地库里了` : `已保存到本地：${game.title}`, res.duplicate ? 'info' : 'success');
+      if (playAfter) await playGame(game.id);
+    } catch (error) {
+      showToast('保存时出了点问题：' + (error && error.message ? error.message : '未知错误'), 'error');
+      restore();
+      allButtons.forEach((b) => { b.disabled = false; });
+      state.modalLocked = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 启动游戏 & 无 Flash 时的引导
+  // ---------------------------------------------------------------------------
+
+  async function playGame(id, options) {
+    const res = await api.play(id, options || {});
+    if (res && res.ok) {
+      recordGameUpdate(res.game);
+      renderSidebar();
+      if (state.page === 'home') renderHome();
+      else if (state.page === 'local') renderLocalBody();
+      else if (state.page === 'online') renderOnlineDynamic();
+      // 同步一次统计数字（播放次数、最近启动）
+      api.getState().then((fresh) => { if (fresh && fresh.ok) applyState(fresh); }).catch(() => {});
+      if (res.engine === 'compatible') showToast('已用内置兼容内核打开游戏', 'info');
+      else if (res.engine === 'player') showToast('已用本机 Flash 播放器启动游戏', 'success');
+      else if (res.engine === 'browser') showToast('已用支持 Flash 的浏览器打开本地游戏', 'success');
+      return;
+    }
+    if (res && res.code === 'NO_FLASH_RUNTIME') {
+      openGuideModal(id, res.message);
+      return;
+    }
+    const msg = (res && res.error && res.error.message) || (res && res.message) || '启动失败，请稍后再试';
+    showToast(msg, 'error');
+    if (res && res.error && res.error.code === 'FILE_MISSING') refreshState();
+  }
+
+  function openGuideModal(gameId, message) {
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    const generic = !message || message === 'NO_FLASH_RUNTIME' || /还没有检测到可用的\s*Flash\s*(?:播放环境|运行时)/i.test(message);
+    const intro = generic ? '' : message;
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker amber">${icon('info', 12)} 还差一个播放环境</span>
+        <h2 class="modal-title">这台电脑还没有检测到可用的 Flash</h2>
+        <p class="modal-desc">${escapeHtml(intro || '要启动「' + game.title + '」，需要本机 Flash 播放器或支持 Flash 的浏览器。你可以在下面三种方式里选一种：')}</p>
+        <div class="guide-options">
+          <div class="guide-option recommended">
+            <span class="guide-num">${icon('monitor', 17)}</span>
+            <div class="guide-option-text">
+              <strong>用内置兼容内核先试玩</strong>
+              <span>随应用附带的离线兼容内核，不用安装任何东西，大多数经典小游戏都能直接运行。</span>
+            </div>
+            <button class="btn btn-primary" data-guide="compatible" type="button">立即试玩</button>
+          </div>
+          <div class="guide-option">
+            <span class="guide-num">${icon('zap', 17)}</span>
+            <div class="guide-option-text">
+              <strong>使用本机 Flash 独立播放器</strong>
+              <span>已经装了 flashplayer.exe 的话可以直接选择它，之后本地游戏都会用它启动。</span>
+            </div>
+            <button class="btn btn-white" data-guide="player" type="button">选择程序</button>
+          </div>
+          <div class="guide-option">
+            <span class="guide-num">${icon('globe', 17)}</span>
+            <div class="guide-option-text">
+              <strong>使用支持 Flash 的浏览器</strong>
+              <span>360 极速 / 安全、QQ、搜狗等浏览器；应用会在本地播放页里打开游戏。</span>
+            </div>
+            <button class="btn btn-white" data-guide="browser" type="button">选择程序</button>
+          </div>
+        </div>
+        <div class="parse-note">${icon('shield', 14)}<span>兼容内核适合先试玩；对 Flash 行为要求苛刻的游戏，建议使用本机 Flash。之后可在「设置 → 启动方式」里随时更改。</span></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">先不启动</button>
+        </div>
+      </div>`, 'wide');
+
+    $$('#modal-root [data-guide]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const kind = btn.dataset.guide;
+        if (kind === 'compatible') {
+          closeModal();
+          await playGame(gameId, { engine: 'compatible' });
+          return;
+        }
+        const restore = setButtonBusy(btn, '选择中…');
+        try {
+          const picked = await api.chooseExecutable(kind);
+          if (!picked || !picked.ok) {
+            if (picked && !picked.canceled) showToast((picked.error && picked.error.message) || '没有选中可用的程序', 'error');
+            restore();
+            return;
+          }
+          const patch = kind === 'player'
+            ? { playerPath: picked.path, launchMode: 'auto' }
+            : { browserPath: picked.path, launchMode: 'auto' };
+          const updated = await api.updatePrefs(patch);
+          if (!updated || !updated.ok) {
+            showToast((updated && updated.error && updated.error.message) || '保存程序路径失败', 'error');
+            restore();
+            return;
+          }
+          state.prefs = updated.prefs;
+          state.runtimes = updated.runtimes;
+          closeModal();
+          showToast(kind === 'player' ? '已选择 Flash 播放器' : '已选择 Flash 浏览器', 'success');
+          await playGame(gameId);
+        } catch (error) {
+          restore();
+          showToast('选择程序时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
+        }
+      });
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 本地游戏页
+  // ---------------------------------------------------------------------------
+
+  function renderLocal() {
+    const search = $('#local-search');
+    if (search && search.value !== state.localQuery) search.value = state.localQuery;
+    const sort = $('#local-sort');
+    if (sort) sort.value = state.localSort;
+    const clear = $('#local-search-clear');
+    if (clear) clear.hidden = !state.localQuery;
+    const subtitle = $('#local-subtitle');
+    if (subtitle) {
+      subtitle.textContent = state.games.length > 0
+        ? `已经收进本地的 ${state.games.length} 款小游戏，断网也能直接开玩；点开卡片即可启动。`
+        : '已经收进本地的小游戏，断网也能直接开玩。';
+    }
+    renderLocalChips();
+    renderLocalBody();
+  }
+
+  function getVisibleCategories() {
+    const counts = new Map();
+    for (const g of state.games) {
+      const c = g.category || '其他';
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    const ordered = CATEGORY_ORDER.filter((c) => counts.has(c));
+    for (const c of counts.keys()) if (!ordered.includes(c)) ordered.push(c);
+    return ordered.map((name) => ({ name, count: counts.get(name) }));
+  }
+
+  function renderLocalChips() {
+    const host = $('#local-chips');
+    if (!host) return;
+    const cats = getVisibleCategories();
+    if (state.localCategory !== '全部' && !cats.some((c) => c.name === state.localCategory)) state.localCategory = '全部';
+    const chips = [{ name: '全部', count: state.games.length }, ...cats];
+    host.innerHTML = chips.map((c) => `<button class="chip ${c.name === state.localCategory ? 'active' : ''}" data-cat="${escapeHtml(c.name)}" type="button">${escapeHtml(c.name)}<b>${c.count}</b></button>`).join('');
+  }
+
+  function filteredGames() {
+    const q = state.localQuery.trim().toLowerCase();
+    let list = state.games.filter((g) => {
+      if (state.localCategory !== '全部' && (g.category || '其他') !== state.localCategory) return false;
+      if (!q) return true;
+      const hay = [g.title, g.category, g.source && g.source.siteName].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+    const byRecent = (a, b) => new Date(b.lastPlayedAt || 0).getTime() - new Date(a.lastPlayedAt || 0).getTime();
+    const sorters = {
+      recent: (a, b) => {
+        const ta = a.lastPlayedAt ? new Date(a.lastPlayedAt).getTime() : 0;
+        const tb = b.lastPlayedAt ? new Date(b.lastPlayedAt).getTime() : 0;
+        if (ta !== tb) return tb - ta;
+        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      },
+      added: (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime(),
+      plays: (a, b) => (Number(b.playCount) || 0) - (Number(a.playCount) || 0) || byRecent(a, b),
+      name: (a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-CN'),
+      size: (a, b) => (Number(b.size) || 0) - (Number(a.size) || 0),
+    };
+    list = list.slice().sort(sorters[state.localSort] || sorters.recent);
+    return list;
+  }
+
+  function renderLocalBody() {
+    const host = $('#local-body');
+    if (!host) return;
+    const filtered = filteredGames();
+    const total = state.games.length;
+    const countEl = $('#local-result-count');
+    if (countEl) {
+      const filtering = state.localQuery.trim() || state.localCategory !== '全部';
+      countEl.innerHTML = total === 0 ? '' : `共 <b>${total}</b> 款${filtering ? `，当前显示 <b>${filtered.length}</b> 款` : ''}`;
+    }
+    if (total === 0) {
+      host.innerHTML = `<div class="empty-state">
+        <div class="empty-art">${icon('archive', 37)}</div>
+        <h3>本地库还是空的</h3>
+        <p>去「在线游戏」里打开 4399 或 7k7k，点进任意一个 Flash 小游戏，右侧嗅探结果里就能一键保存；也可以把电脑里的 .swf 文件直接拖进窗口。</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" data-action="go-online" type="button">${icon('compass')}去在线找游戏</button>
+          <button class="btn btn-white" data-action="import-swf" type="button">${icon('upload')}导入本地 SWF</button>
+        </div>
+      </div>`;
+      return;
+    }
+    if (filtered.length === 0) {
+      host.innerHTML = `<div class="empty-state">
+        <div class="empty-art">${icon('search', 37)}</div>
+        <h3>没有找到匹配的游戏</h3>
+        <p>换个关键词，或者清除分类筛选再看看。</p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" data-action="clear-filters" type="button">${icon('refresh')}清除搜索与筛选</button>
+        </div>
+      </div>`;
+      return;
+    }
+    host.innerHTML = `<div class="game-grid">${filtered.map(gameCardHtml).join('')}</div>`;
+  }
+
+  function gameCardHtml(game) {
+    const cover = coverSrc(game);
+    const playLabel = game.playCount > 0 ? `启动 ${game.playCount} 次` : '还没启动';
+    const siteName = (game.source && game.source.siteName) || '本地';
+    const missing = game.exists === false;
+    const menuOpen = state.openMenuId === game.id;
+    const recent = game.lastPlayedAt ? `上次 ${formatRelative(game.lastPlayedAt)}` : '保存于 ' + formatRelative(game.createdAt);
+    return `<article class="game-card ${menuOpen ? 'menu-open' : ''} ${missing ? 'missing' : ''}" data-card-id="${escapeHtml(game.id)}">
+      <div class="card-visual" ${missing ? '' : `data-action="play" data-id="${escapeHtml(game.id)}"`}>
+        <div class="card-blur" style="background-image:url('${escapeHtml(cover)}')"></div>
+        <img class="card-icon" src="${escapeHtml(cover)}" alt="" draggable="false">
+        <span class="card-play-overlay">${icon('play', 20)}</span>
+        <span class="card-cat">${escapeHtml(game.category || '其他')}</span>
+        ${missing ? '<span class="missing-badge">文件缺失</span>' : `<button class="fav-btn ${game.favorite ? 'active' : ''}" data-action="fav" data-id="${escapeHtml(game.id)}" type="button" title="${game.favorite ? '取消收藏' : '收藏'}">${icon('heart', 15)}</button>`}
+      </div>
+      <div class="card-body">
+        <h3 class="card-title" title="${escapeHtml(game.title)}">${escapeHtml(game.title)}</h3>
+        <div class="card-meta">
+          <span>${escapeHtml(siteName)}</span><span class="sep"></span><span>${escapeHtml(formatBytes(game.size))}</span><span class="sep"></span><span>${playLabel}</span>
+        </div>
+        <div class="card-foot">
+          <button class="card-play-btn" data-action="play" data-id="${escapeHtml(game.id)}" type="button" ${missing ? 'disabled' : ''}>${icon('play', 12)}${missing ? '文件缺失' : '开始游戏'}</button>
+          <button class="card-more-btn ${menuOpen ? 'active' : ''}" data-action="menu" data-id="${escapeHtml(game.id)}" type="button" title="更多操作">${icon('more', 18)}</button>
+        </div>
+      </div>
+      ${menuOpen ? `<div class="card-menu" data-menu-id="${escapeHtml(game.id)}">
+        <button data-action="rename" data-id="${escapeHtml(game.id)}" type="button">${icon('edit', 15)}重命名 / 改分类</button>
+        <button data-action="reveal" data-id="${escapeHtml(game.id)}" type="button">${icon('folder', 15)}打开文件位置</button>
+        <button class="danger" data-action="delete" data-id="${escapeHtml(game.id)}" type="button">${icon('trash', 15)}删除游戏</button>
+      </div>` : ''}
+      <span class="sr-only">${recent}</span>
+    </article>`;
+  }
+
+  function openRenameModal(gameId) {
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    const cats = CATEGORY_ORDER.slice();
+    if (game.category && !cats.includes(game.category)) cats.unshift(game.category);
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker">${icon('edit', 12)} 编辑本地游戏</span>
+        <h2 class="modal-title">重命名与分类</h2>
+        <p class="modal-desc">只修改本地库里的显示信息，不会改动 SWF 文件本身。</p>
+        <div class="form-field">
+          <label for="rename-title">游戏名称</label>
+          <input class="input" id="rename-title" type="text" maxlength="60" value="${escapeHtml(game.title)}" autocomplete="off">
+        </div>
+        <div class="form-field">
+          <label for="rename-category">分类</label>
+          <select class="select" id="rename-category">
+            ${cats.map((c) => `<option value="${escapeHtml(c)}" ${c === (game.category || '其他') ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">取消</button>
+          <button class="btn btn-primary" id="rename-save" type="button">${icon('check')}保存修改</button>
+        </div>
+      </div>`);
+    const input = $('#rename-title');
+    if (input) { input.focus(); input.select(); }
+    const save = async () => {
+      const title = ($('#rename-title').value || '').trim();
+      const category = $('#rename-category').value || '其他';
+      if (!title) { showToast('游戏名称不能为空', 'error'); return; }
+      const btn = $('#rename-save');
+      const restore = setButtonBusy(btn, '保存中…');
+      const res = await api.updateGame(gameId, { title, category });
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '修改失败', 'error');
+        restore();
+        return;
+      }
+      closeModal();
+      await refreshState();
+      showToast('已更新游戏信息', 'success');
+    };
+    const btn = $('#rename-save');
+    if (btn) btn.addEventListener('click', save);
+    if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
+  }
+
+  function openDeleteModal(gameId) {
+    const game = state.games.find((g) => g.id === gameId);
+    if (!game) return;
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker red">${icon('trash', 12)} 从本地库移除</span>
+        <div class="notice-art red">${icon('trash', 29)}</div>
+        <h2 class="modal-title">删除「${escapeHtml(game.title)}」？</h2>
+        <p class="modal-desc">游戏文件和封面会从本地库移除，并尽量移到系统回收站；需要的话可以再去在线页面重新保存。</p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">先留着</button>
+          <button class="btn btn-danger" id="delete-confirm" type="button">${icon('trash')}删除游戏</button>
+        </div>
+      </div>`);
+    const btn = $('#delete-confirm');
+    if (btn) btn.addEventListener('click', async () => {
+      const restore = setButtonBusy(btn, '正在移除…');
+      const res = await api.removeGame(gameId);
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '删除失败', 'error');
+        restore();
+        return;
+      }
+      state.modalLocked = false;
+      closeModal();
+      if (res.state) applyState(res.state);
+      else await refreshState();
+      showToast(res.trashed ? `已移除「${game.title}」，文件已放进回收站` : `已从本地库移除「${game.title}」`, 'success');
+    });
+  }
+
+  async function handleLocalAction(action, id, el) {
+    const game = state.games.find((g) => g.id === id);
+    if (action === 'play' && game) {
+      if (game.exists === false) { showToast('这个游戏的文件不见了，请重新保存', 'error'); return; }
+      await playGame(id);
+    } else if (action === 'fav' && game) {
+      const res = await api.updateGame(id, { favorite: !game.favorite });
+      if (res && res.ok) {
+        recordGameUpdate(res.game);
+        renderLocalBody();
+      } else showToast((res && res.error && res.error.message) || '操作失败', 'error');
+    } else if (action === 'menu') {
+      state.openMenuId = state.openMenuId === id ? null : id;
+      renderLocalBody();
+    } else if (action === 'rename' && game) {
+      state.openMenuId = null;
+      openRenameModal(id);
+    } else if (action === 'reveal' && game) {
+      state.openMenuId = null;
+      renderLocalBody();
+      const res = await api.revealGame(id);
+      if (res && !res.ok) showToast((res.error && res.error.message) || '无法打开文件位置', 'error');
+    } else if (action === 'delete' && game) {
+      state.openMenuId = null;
+      renderLocalBody();
+      openDeleteModal(id);
+    } else if (action === 'clear-filters') {
+      state.localQuery = '';
+      state.localCategory = '全部';
+      const search = $('#local-search');
+      if (search) search.value = '';
+      renderLocal();
+    } else if (action === 'go-online') {
+      go('online');
+    } else if (action === 'import-swf') {
+      importSwfFlow();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 导入 SWF
+  // ---------------------------------------------------------------------------
+
+  async function importSwfFlow() {
+    const res = await api.importSwf();
+    if (!res || !res.ok) {
+      showToast((res && res.error && res.error.message) || '导入失败', 'error');
+      return;
+    }
+    if (res.canceled) return;
+    await handleImportResults(res.results ? [].concat(res.results) : []);
+  }
+
+  async function handleImportResults(results) {
+    const list = Array.isArray(results) ? results : [];
+    const imported = [];
+    const duplicates = [];
+    const errors = [];
+    for (const r of list) {
+      if (r && r.game) (r.duplicate ? duplicates : imported).push(r.game);
+      else if (r && r.error) errors.push(r.error.message || '导入失败');
+    }
+    for (const e of errors) showToast(e, 'error');
+    if (imported.length) {
+      showToast(imported.length === 1 ? `已导入：${imported[0].title}` : `已导入 ${imported.length} 个本地游戏`, 'success');
+      state.localQuery = '';
+      state.localCategory = '全部';
+      go('local');
+    } else if (duplicates.length) {
+      showToast(duplicates.length === 1 ? `「${duplicates[0].title}」已经在本地库里了` : `${duplicates.length} 个游戏已经在本地库里了`, 'info');
+      await refreshState();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 在线游戏 & 嗅探
+  // ---------------------------------------------------------------------------
+
+  function setupWebview() {
+    const wv = $('#game-webview');
+    if (!wv) return;
+    wv.setAttribute('useragent', WEBVIEW_UA);
+    const start = $('#online-start');
+    const addr = $('#wb-address');
+    let loadTimer = null;
+
+    function setLoading(show) {
+      const el = $('#webview-loading');
+      if (el) el.classList.toggle('show', !!show);
+    }
+
+    function updateNavButtons() {
+      let back = false;
+      let forward = false;
+      try {
+        back = wv.canGoBack();
+        forward = wv.canGoForward();
+      } catch {
+        back = false;
+        forward = false;
+      }
+      const b = $('#wb-back');
+      const f = $('#wb-forward');
+      if (b) b.disabled = !back;
+      if (f) f.disabled = !forward;
+    }
+
+    function updateTabs(url) {
+      let host = '';
+      try { host = new URL(url).hostname; } catch { host = ''; }
+      $$('#site-tabs .site-tab').forEach((tab) => {
+        let tabHost = '';
+        try { tabHost = new URL(tab.dataset.url).hostname; } catch { tabHost = ''; }
+        const root = tabHost.replace(/^www\./i, '');
+        const active = !!host && (host === tabHost || host.endsWith('.' + root) || host.replace(/^www\./i, '') === root);
+        tab.classList.toggle('active', active);
+      });
+    }
+
+    function sync(urlOverride) {
+      let url = urlOverride || '';
+      if (!url) {
+        try { url = wv.getURL(); } catch { url = ''; }
+      }
+      let title = '';
+      try { title = wv.getTitle() || ''; } catch { title = ''; }
+      if (/^https?:\/\//i.test(url)) {
+        state.onlineCurrentUrl = url;
+        if (document.activeElement !== addr) addr.value = url;
+        if (state.lastSavedOnlineUrl !== url) {
+          state.lastSavedOnlineUrl = url;
+          state.prefs.lastOnlineUrl = url;
+          api.updatePrefs({ lastOnlineUrl: url }).catch(() => {});
+        }
+      }
+      updateNavButtons();
+      updateTabs(state.onlineCurrentUrl);
+      api.sniffSetContext({ pageUrl: state.onlineCurrentUrl || url || '', title }).catch(() => {});
+      return { url, title };
+    }
+
+    wv.addEventListener('dom-ready', () => {
+      state.webviewReady = true;
+      sync();
+    });
+
+    wv.addEventListener('did-start-loading', () => {
+      setLoading(true);
+      clearTimeout(loadTimer);
+      loadTimer = setTimeout(() => setLoading(false), 25000);
+    });
+
+    wv.addEventListener('did-stop-loading', () => {
+      clearTimeout(loadTimer);
+      setLoading(false);
+      state.onlineLoaded = true;
+      state.onlineBootstrapped = true;
+      if (start) start.classList.add('hidden');
+      sync();
+    });
+
+    wv.addEventListener('did-navigate', (event) => {
+      sync(event.url);
+    });
+
+    wv.addEventListener('did-navigate-in-page', (event) => {
+      if (event.isMainFrame) sync(event.url);
+    });
+
+    wv.addEventListener('page-title-updated', (event) => {
+      if (state.page === 'online') {
+        api.sniffSetContext({ pageUrl: state.onlineCurrentUrl, title: (event && event.title) || '' }).catch(() => {});
+      }
+    });
+
+    wv.addEventListener('did-fail-load', (event) => {
+      if (event.errorCode === -3 || event.isMainFrame === false) return;
+      clearTimeout(loadTimer);
+      setLoading(false);
+      state.webviewReady = true;
+      state.onlineLoaded = false;
+      state.onlineBootstrapped = false;
+      if (start) start.classList.remove('hidden');
+      updateNavButtons();
+      const desc = event.errorDescription || '网络错误';
+      showToast('页面打开失败：' + desc.replace(/^ERR_/, '').toLowerCase(), 'error');
+    });
+
+    $('#wb-address').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        navigateWebview(e.target.value);
+        e.target.blur();
+      }
+    });
+    $('#wb-go').addEventListener('click', () => navigateWebview($('#wb-address').value));
+    $('#wb-back').addEventListener('click', () => { try { wv.goBack(); } catch { /* ignore */ } });
+    $('#wb-forward').addEventListener('click', () => { try { wv.goForward(); } catch { /* ignore */ } });
+    $('#wb-reload').addEventListener('click', () => {
+      if (state.onlineLoaded) { try { wv.reload(); } catch { /* ignore */ } }
+      else navigateWebview($('#wb-address').value || state.prefs.lastOnlineUrl || DEFAULT_ONLINE);
+    });
+    $('#wb-home').addEventListener('click', () => navigateWebview(DEFAULT_ONLINE));
+    $('#wb-external').addEventListener('click', () => {
+      const url = state.onlineCurrentUrl || $('#wb-address').value;
+      if (/^https?:\/\//i.test(url)) api.openExternal(url);
+      else showToast('还没有打开任何网页', 'info');
+    });
+    $('#site-tabs').addEventListener('click', (e) => {
+      const tab = e.target.closest('.site-tab');
+      if (tab) navigateWebview(tab.dataset.url);
+    });
+    $('#online-start').addEventListener('click', (e) => {
+      const btn = e.target.closest('.start-site');
+      if (btn) navigateWebview(btn.dataset.url);
+    });
+  }
+
+  function navigateWebview(rawUrl) {
+    const url = normalizeNavInput(rawUrl);
+    if (!url) {
+      showToast('请输入有效的网址，例如 www.4399.com', 'error');
+      return false;
+    }
+    const wv = $('#game-webview');
+    const start = $('#online-start');
+    const addr = $('#wb-address');
+    if (addr) addr.value = url;
+    if (start) start.classList.add('hidden');
+    const loading = $('#webview-loading');
+    if (loading) loading.classList.add('show');
+    state.onlineBootstrapped = true;
+    state.onlineCurrentUrl = url;
+    if (addr) addr.blur();
+    if (!state.webviewReady) {
+      wv.src = url;
+    } else {
+      wv.loadURL(url).catch(() => {
+        if (loading) loading.classList.remove('show');
+      });
+    }
+    return true;
+  }
+
+  function renderOnlineDynamic() {
+    renderSniffList();
+    let host = '';
+    try { host = new URL(state.onlineCurrentUrl || '').hostname; } catch { host = ''; }
+    $$('#site-tabs .site-tab').forEach((tab) => {
+      let tabHost = '';
+      try { tabHost = new URL(tab.dataset.url).hostname; } catch { tabHost = ''; }
+      const root = tabHost.replace(/^www\./i, '');
+      tab.classList.toggle('active', !!host && host.replace(/^www\./i, '') === root);
+    });
+  }
+
+  function sniffEmptyHtml() {
+    return `<div class="sniff-empty">
+      <div class="radar">
+        <span class="radar-sweep"></span>
+        <span class="radar-dot"></span>
+        <span class="radar-dot d1"></span>
+        <span class="radar-dot d2"></span>
+      </div>
+      <h4>正在等待游戏出现…</h4>
+      <p>在左侧页面点开任意一个 Flash 小游戏，加载到的 .swf 会立刻出现在这里。</p>
+      <div class="sniff-steps">
+        <div class="sniff-step"><b>1</b><span>打开 4399、7k7k，或粘贴其他小游戏站链接</span></div>
+        <div class="sniff-step"><b>2</b><span>点进一个具体的 Flash 游戏页面</span></div>
+        <div class="sniff-step"><b>3</b><span>点「保存到本地」，以后离线也能玩</span></div>
+      </div>
+    </div>`;
+  }
+
+  function sniffItemHtml(item) {
+    const saved = state.sniffSaved[item.id];
+    const saving = state.sniffSaving.has(item.id);
+    const host = item.host || prettyHost(item.url) || '未知来源';
+    const initial = Array.from(host.replace(/^www\./i, ''))[0] || 'F';
+    let actions;
+    if (saved) {
+      actions = `<button class="sniff-save saved" data-action="open-saved" data-game-id="${escapeHtml(saved.gameId)}" type="button">${icon('play', 13)}启动</button>
+        <span class="sniff-saved-note"><b>已保存</b> · ${escapeHtml(saved.title || '')}</span>`;
+    } else if (saving) {
+      actions = `<button class="sniff-save" type="button" disabled><span class="mini-spinner"></span>正在保存…</button>`;
+    } else {
+      actions = `<button class="sniff-save" data-action="save-sniff" data-id="${escapeHtml(item.id)}" type="button">${icon('download', 13)}保存到本地</button>`;
+    }
+    return `<div class="sniff-item" data-sniff-id="${escapeHtml(item.id)}">
+      <div class="sniff-item-main">
+        <span class="sniff-thumb">${escapeHtml(initial.toUpperCase())}</span>
+        <div class="sniff-info">
+          <div class="sniff-name" title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || host)}</div>
+          <div class="sniff-host" title="${escapeHtml(item.url)}">${escapeHtml(host)} · ${escapeHtml((item.url.split('/').pop() || '').split('?')[0].slice(0, 28))}</div>
+          <div class="sniff-meta"><span class="tag">SWF</span><span>${item.size > 0 ? escapeHtml(formatBytes(item.size)) : '大小未知'}</span><span>·</span><span>刚刚捕获</span></div>
+        </div>
+      </div>
+      <div class="sniff-actions">${actions}</div>
+    </div>`;
+  }
+
+  function renderSniffList() {
+    const list = $('#sniff-list');
+    const count = $('#sniff-count');
+    const clear = $('#sniff-clear');
+    if (count) count.textContent = String(state.sniffItems.length);
+    if (clear) clear.style.visibility = state.sniffItems.length ? 'visible' : 'hidden';
+    if (!list) return;
+    list.innerHTML = state.sniffItems.length ? state.sniffItems.map(sniffItemHtml).join('') : sniffEmptyHtml();
+  }
+
+  async function saveSniffedItem(id) {
+    const item = state.sniffItems.find((x) => x.id === id);
+    if (!item || state.sniffSaving.has(id) || state.sniffSaved[id]) return;
+    state.sniffSaving.add(id);
+    renderSniffList();
+    try {
+      const res = await api.saveSniffed({
+        swfUrl: item.url,
+        pageUrl: item.pageUrl || state.onlineCurrentUrl || '',
+        title: item.title || '',
+        category: '其他',
+        coverUrl: '',
+      });
+      if (!res || !res.ok) throw new Error((res && res.error && res.error.message) || '保存失败');
+      state.sniffSaved[id] = { gameId: res.game.id, title: res.game.title };
+      showToast(res.duplicate ? `「${res.game.title}」已经在本地库里了` : `已保存到本地：${res.game.title}`, res.duplicate ? 'info' : 'success');
+      await refreshState();
+    } catch (error) {
+      showToast(error.message || '保存失败，请稍后再试', 'error');
+    } finally {
+      state.sniffSaving.delete(id);
+      renderSniffList();
+    }
+  }
+
+  function bindSniffEvents() {
+    api.onSniffFound((item) => {
+      if (!item || !item.url) return;
+      if (state.sniffItems.some((x) => x.url === item.url)) return;
+      state.sniffItems.unshift(item);
+      if (state.sniffItems.length > 60) state.sniffItems.length = 60;
+      renderSniffList();
+    });
+    $('#sniff-clear').addEventListener('click', async () => {
+      state.sniffItems = [];
+      state.sniffSaved = {};
+      state.sniffSaving.clear();
+      renderSniffList();
+      api.sniffClear().catch(() => {});
+    });
+    $('#sniff-list').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'save-sniff') await saveSniffedItem(btn.dataset.id);
+      else if (action === 'open-saved') await playGame(btn.dataset.gameId);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 设置页
+  // ---------------------------------------------------------------------------
+
+  function runtimeBoxHtml(kind) {
+    const isPlayer = kind === 'player';
+    const list = (isPlayer ? state.runtimes.players : state.runtimes.browsers) || [];
+    const customPath = isPlayer ? state.prefs.playerPath : state.prefs.browserPath;
+    const title = isPlayer ? 'Flash 独立播放器' : '支持 Flash 的浏览器';
+    const emptyText = isPlayer
+      ? '还没有检测到 Flash 独立播放器（如 flashplayer.exe）。可以点「选择程序」手动指定，或使用内置兼容预览。'
+      : '还没有检测到支持 Flash 的浏览器。360 极速 / 安全、QQ、搜狗等浏览器通常可以直接使用。';
+    const files = list.map((item) => `<div class="runtime-file" title="${escapeHtml(item.path)}">
+        <span class="rt-dot"></span><span class="name">${escapeHtml(item.name)}</span><code>${escapeHtml(item.path)}</code>
+      </div>`).join('');
+    return `<div class="runtime-box">
+      <div class="runtime-box-head">
+        <span class="rt-ico">${icon(isPlayer ? 'zap' : 'globe', 15)}</span>
+        <strong>${title}</strong>
+        <span class="status-pill ${list.length ? 'ok' : 'none'}">${list.length ? '已检测到 ' + list.length + ' 个' : '未检测到'}</span>
+      </div>
+      <div class="runtime-path">${list.length ? files : `<div class="runtime-empty">${emptyText}</div>`}</div>
+      <div class="runtime-actions">
+        <button class="btn btn-white btn-sm" data-action="${isPlayer ? 'choose-player' : 'choose-browser'}" type="button">${icon('folder', 15)}选择程序…</button>
+        ${customPath ? `<button class="text-btn" data-action="${isPlayer ? 'clear-player' : 'clear-browser'}" type="button">清除自定义路径</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function renderSettings() {
+    const host = $('#settings-content');
+    if (!host) return;
+    const mode = state.prefs.launchMode || 'auto';
+    const runtimes = state.runtimes || { players: [], browsers: [] };
+    const size = sizeParts(state.stats.totalBytes);
+    const playCount = state.stats.playCount || 0;
+    const modes = [
+      { id: 'auto', icon: 'sparkles', title: '自动选择', badge: '推荐', desc: '优先使用本机 Flash 播放器或浏览器；都没有时再询问你。' },
+      { id: 'player', icon: 'zap', title: '独立播放器', desc: '始终用本机 Flash 独立播放器打开本地 .swf 文件。' },
+      { id: 'browser', icon: 'globe', title: 'Flash 浏览器', desc: '用支持 Flash 的浏览器打开本地播放页，窗口更接近网页版。' },
+      { id: 'compatible', icon: 'monitor', title: '兼容预览', desc: '始终使用内置的离线 Ruffle 内核，不依赖本机 Flash。' },
+    ];
+    const version = (state.appInfo && state.appInfo.version) || '0.1.0';
+    const dataDir = (state.appInfo && state.appInfo.dataDir) || '';
+
+    host.innerHTML = `<div class="settings-wrap">
+      <div class="page-head">
+        <div>
+          <div class="eyebrow">PREFERENCES</div>
+          <h1>设置</h1>
+          <p>选择本地游戏用什么方式启动，查看 Flash 环境检测结果，以及管理数据保存位置。</p>
+        </div>
+      </div>
+
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h2>${icon('play', 18)}启动方式</h2>
+            <p>本机装有 Flash 时优先用原生 Flash 播放，兼容性最好；没有安装也能用内置兼容内核直接试玩。</p>
+          </div>
+          <button class="btn btn-white btn-sm" data-action="refresh-runtimes" type="button">${icon('refresh', 15)}重新检测</button>
+        </div>
+        <div class="mode-grid">
+          ${modes.map((m) => `<button class="mode-option ${mode === m.id ? 'active' : ''}" data-action="set-mode" data-mode="${m.id}" type="button">
+            <span class="mode-check">${icon('check', 11)}</span>
+            <span class="mode-ico">${icon(m.icon, 17)}</span>
+            <strong>${m.title}${m.badge ? `<em>${m.badge}</em>` : ''}</strong>
+            <span class="mode-desc">${m.desc}</span>
+          </button>`).join('')}
+        </div>
+        <div class="runtime-grid">
+          ${runtimeBoxHtml('player')}
+          ${runtimeBoxHtml('browser')}
+        </div>
+        <div class="rt-note">${icon('info', 14)}<span>「自动选择」会先用已检测到的独立播放器，其次是 Flash 浏览器；两者都没有时会弹出引导，让你选择本机程序或直接用内置兼容内核。当前检测到 ${runtimes.players.length} 个播放器、${runtimes.browsers.length} 个 Flash 浏览器。</span></div>
+      </section>
+
+      <section class="settings-card">
+        <div class="settings-card-head">
+          <div>
+            <h2>${icon('archive', 18)}存储与数据</h2>
+            <p>游戏文件、封面和索引都保存在下面这个目录里；应用卸载时不会自动删除，方便你备份或迁移。</p>
+          </div>
+        </div>
+        <div class="data-path">${icon('folder', 15)}<code title="${escapeHtml(dataDir)}">${escapeHtml(dataDir)}</code></div>
+        <div class="settings-stats">
+          <div class="stat-tile"><div class="stat-num">${state.games.length}<small>款</small></div><div class="stat-label">本地游戏</div></div>
+          <div class="stat-tile"><div class="stat-num">${escapeHtml(size.value)}<small>${escapeHtml(size.unit)}</small></div><div class="stat-label">已占空间</div></div>
+          <div class="stat-tile"><div class="stat-num">${playCount}<small>次</small></div><div class="stat-label">累计启动</div></div>
+        </div>
+        <div class="settings-actions">
+          <button class="btn btn-primary" data-action="open-data-dir" type="button">${icon('folder')}打开数据目录</button>
+          <button class="btn btn-white" data-action="import-swf" type="button">${icon('upload')}导入本地 SWF</button>
+        </div>
+      </section>
+
+      <section class="settings-card">
+        <div class="about-grid">
+          ${logoMark('about-logo')}
+          <div class="about-text">
+            <h3>FlashNest 小游戏盒 <span class="about-version">v${escapeHtml(version)}</span></h3>
+            <p>把 4399、7k7k 等站点上的经典 Flash 小游戏收进本地：在线页面自动嗅探、一键保存、离线启动。应用本身不依赖网络，运行时也不会再去下载任何组件。</p>
+            <div class="about-chips">
+              <span class="about-chip">${icon('check', 12)}4399 / 7k7k 页面解析</span>
+              <span class="about-chip">${icon('check', 12)}全网 SWF 嗅探</span>
+              <span class="about-chip">${icon('check', 12)}本机 Flash 优先</span>
+              <span class="about-chip">${icon('check', 12)}内置离线兼容内核</span>
+              <span class="about-chip">${icon('check', 12)}数据只存本机</span>
+            </div>
+            <div class="about-links">
+              <button class="btn btn-white btn-sm" data-action="open-github" type="button">${icon('external', 15)}GitHub 仓库</button>
+              <button class="btn btn-ghost btn-sm" data-action="open-data-dir" type="button">${icon('folder', 15)}本地数据目录</button>
+            </div>
+          </div>
+        </div>
+        <div class="disclaimer">FlashNest 是非官方的个人学习与怀旧工具，与 4399、7k7k、Adobe、Ruffle 均无关联。小游戏及其角色版权归原作者与对应站点所有，请仅保存你有权使用的游戏，不要用于商业传播。内置兼容内核基于开源项目 Ruffle（MIT / Apache-2.0）。</div>
+      </section>
+    </div>`;
+    bindSettingsEvents();
+  }
+
+  function bindSettingsEvents() {
+    const host = $('#settings-content');
+    if (!host) return;
+    host.onclick = async (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'set-mode') {
+        const mode = btn.dataset.mode;
+        const res = await api.updatePrefs({ launchMode: mode });
+        if (!res || !res.ok) { showToast((res && res.error && res.error.message) || '设置失败', 'error'); return; }
+        state.prefs = res.prefs;
+        state.runtimes = res.runtimes;
+        renderSettings();
+        const label = { auto: '自动选择', player: '独立播放器', browser: 'Flash 浏览器', compatible: '兼容预览' }[mode] || mode;
+        showToast('启动方式已切换为：' + label, 'success');
+      } else if (action === 'refresh-runtimes') {
+        const restore = setButtonBusy(btn, '检测中…');
+        const res = await api.getRuntimes();
+        restore();
+        if (res && res.ok) {
+          state.runtimes = res.runtimes;
+          renderSettings();
+          const total = (res.runtimes.players.length + res.runtimes.browsers.length);
+          showToast(total > 0 ? `检测完成：找到 ${total} 个可用程序` : '检测完成：暂未发现本机 Flash 程序，可以使用内置兼容预览', total > 0 ? 'success' : 'info');
+        } else showToast('检测失败，请稍后再试', 'error');
+      } else if (action === 'choose-player' || action === 'choose-browser') {
+        const kind = action === 'choose-player' ? 'player' : 'browser';
+        const restore = setButtonBusy(btn, '选择中…');
+        const picked = await api.chooseExecutable(kind);
+        if (!picked || !picked.ok) {
+          restore();
+          if (picked && !picked.canceled) showToast((picked.error && picked.error.message) || '没有选中可用的程序', 'error');
+          return;
+        }
+        const patch = kind === 'player' ? { playerPath: picked.path } : { browserPath: picked.path };
+        const res = await api.updatePrefs(patch);
+        restore();
+        if (!res || !res.ok) { showToast((res && res.error && res.error.message) || '保存失败', 'error'); return; }
+        state.prefs = res.prefs;
+        state.runtimes = res.runtimes;
+        renderSettings();
+        showToast(kind === 'player' ? `已选择 Flash 播放器：${picked.fileName || '自定义程序'}` : `已选择 Flash 浏览器：${picked.fileName || '自定义程序'}`, 'success');
+      } else if (action === 'clear-player' || action === 'clear-browser') {
+        const patch = action === 'clear-player' ? { playerPath: '' } : { browserPath: '' };
+        const res = await api.updatePrefs(patch);
+        if (res && res.ok) {
+          state.prefs = res.prefs;
+          state.runtimes = res.runtimes;
+          renderSettings();
+          showToast('已清除自定义路径', 'info');
+        } else showToast('清除失败', 'error');
+      } else if (action === 'open-data-dir') {
+        const res = await api.openDataDir();
+        if (res && !res.ok) showToast((res.error && res.error.message) || '无法打开数据目录', 'error');
+      } else if (action === 'import-swf') {
+        importSwfFlow();
+      } else if (action === 'open-github') {
+        const res = await api.openExternal(GITHUB_URL);
+        if (res && !res.ok) showToast('无法打开浏览器', 'error');
+      }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 全局事件绑定
+  // ---------------------------------------------------------------------------
+
+  function bindStaticEvents() {
+    // 侧栏导航
+    $$('.nav-item').forEach((btn) => btn.addEventListener('click', () => go(btn.dataset.nav)));
+    $('#side-tip-online').addEventListener('click', () => go('online'));
+
+    // 首页（事件委托）
+    const home = $('#home-content');
+    home.addEventListener('submit', (e) => {
+      if (e.target && e.target.id === 'hero-form') {
+        e.preventDefault();
+        handleHeroSearch();
+      }
+    });
+    home.addEventListener('input', (e) => {
+      if (e.target && e.target.id === 'hero-input') {
+        const clear = $('#hero-clear');
+        if (clear) clear.hidden = !e.target.value;
+      }
+    });
+    home.addEventListener('click', (e) => {
+      if (e.target.closest('#hero-clear')) {
+        const input = $('#hero-input');
+        if (input) { input.value = ''; input.focus(); }
+        e.target.closest('#hero-clear').hidden = true;
+        return;
+      }
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'go-online') go('online');
+      else if (action === 'go-local') go('local');
+      else if (action === 'open-site') openOnlineUrl(btn.dataset.url);
+      else if (action === 'open-online') go('online');
+      else if (action === 'import-swf') importSwfFlow();
+      else if (action === 'play') playGame(btn.dataset.id);
+    });
+
+    // 本地页
+    $('#btn-import-swf').addEventListener('click', importSwfFlow);
+    $('#btn-local-online').addEventListener('click', () => go('online'));
+    $('#local-search').addEventListener('input', (e) => {
+      state.localQuery = e.target.value;
+      const clear = $('#local-search-clear');
+      if (clear) clear.hidden = !state.localQuery;
+      renderLocalBody();
+    });
+    $('#local-search-clear').addEventListener('click', () => {
+      state.localQuery = '';
+      const input = $('#local-search');
+      if (input) { input.value = ''; input.focus(); }
+      $('#local-search-clear').hidden = true;
+      renderLocalBody();
+    });
+    $('#local-sort').addEventListener('change', (e) => {
+      state.localSort = e.target.value;
+      renderLocalBody();
+    });
+    $('#local-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('.chip');
+      if (!chip) return;
+      state.localCategory = chip.dataset.cat || '全部';
+      renderLocalChips();
+      renderLocalBody();
+    });
+    $('#local-body').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      handleLocalAction(btn.dataset.action, btn.dataset.id, btn);
+    });
+
+    // 在线页静态按钮
+    $('#btn-parse-current').addEventListener('click', async () => {
+      const btn = $('#btn-parse-current');
+      const url = state.onlineCurrentUrl || ($('#wb-address') && $('#wb-address').value) || '';
+      if (!/^https?:\/\//i.test(url)) {
+        showToast('先打开一个游戏页面，再点「解析当前页」', 'info');
+        return;
+      }
+      await parseUrlWithFeedback(url, btn);
+    });
+    bindSniffEvents();
+
+    // 全局：点击空白关闭卡片菜单、ESC 关闭弹窗
+    document.addEventListener('click', (e) => {
+      if (state.openMenuId && !e.target.closest('.card-menu') && !e.target.closest('[data-action="menu"]')) {
+        state.openMenuId = null;
+        if (state.page === 'local') renderLocalBody();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if ($('#modal-root').firstElementChild) closeModal();
+        else if (state.openMenuId) { state.openMenuId = null; if (state.page === 'local') renderLocalBody(); }
+      }
+    });
+    bindDragAndDrop();
+  }
+
+  function bindDragAndDrop() {
+    const overlay = $('#drop-overlay');
+    let depth = 0;
+    const hasFiles = (e) => {
+      const types = e.dataTransfer && e.dataTransfer.types;
+      return !!types && Array.from(types).includes('Files');
+    };
+    window.addEventListener('dragenter', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth++;
+      overlay.classList.add('show');
+    });
+    window.addEventListener('dragover', (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) overlay.classList.remove('show');
+    });
+    window.addEventListener('drop', async (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0;
+      overlay.classList.remove('show');
+      const files = Array.from(e.dataTransfer.files || []);
+      const swfs = files.filter((f) => /\.swf$/i.test(f.name));
+      if (!swfs.length) {
+        showToast('请拖入 .swf 格式的 Flash 游戏文件', 'error');
+        return;
+      }
+      const paths = swfs.map((f) => {
+        try { return api.getPathForFile(f); } catch { return ''; }
+      }).filter(Boolean);
+      if (!paths.length) {
+        showToast('没有读取到文件路径，请点「导入 SWF」按钮选择文件', 'error');
+        return;
+      }
+      const res = await api.importSwfPaths(paths);
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '导入失败', 'error');
+        return;
+      }
+      await handleImportResults(res.results || []);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 启动
+  // ---------------------------------------------------------------------------
+
+  async function init() {
+    hydrateIcons();
+    bindStaticEvents();
+    setupWebview();
+
+    if (!api) {
+      showToast('预加载脚本没有注入，请通过 FlashNest 应用启动', 'error');
+      return;
+    }
+
+    try {
+      const res = await api.getState();
+      if (!res || !res.ok) {
+        showToast('应用初始化失败，请重启后再试', 'error');
+        return;
+      }
+      applyState(res);
+      const initial = ['home', 'local', 'online', 'settings'].includes(state.prefs.lastPage) ? state.prefs.lastPage : 'home';
+      go(initial, { skipSave: true });
+    } catch (error) {
+      showToast('应用启动时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

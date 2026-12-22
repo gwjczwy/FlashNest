@@ -1,0 +1,428 @@
+'use strict';
+
+const path = require('node:path');
+const fs = require('node:fs');
+const {
+  app, BrowserWindow, ipcMain, dialog, shell, session, Menu,
+} = require('electron');
+
+const { Store } = require('./lib/store');
+const { createHttpClient, ONLINE_PARTITION } = require('./lib/http');
+const { ParseService } = require('./lib/parse');
+const { LibraryService } = require('./lib/library');
+const { createLocalServer } = require('./lib/server');
+const { SwfSniffer } = require('./lib/sniffer');
+const { LauncherService } = require('./lib/launcher');
+const { resolveExecutable } = require('./lib/runtime');
+const { AppError, toPublicError } = require('./lib/errors');
+
+const APP_NAME = 'FlashNest';
+app.setName(APP_NAME);
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.flashnest.app');
+}
+
+let mainWindow = null;
+let store = null;
+let parser = null;
+let http = null;
+let library = null;
+let localServer = null;
+let sniffer = null;
+let launcher = null;
+
+function resolveDataDir() {
+  if (process.env.FLASHNEST_DATA_DIR) return path.resolve(process.env.FLASHNEST_DATA_DIR);
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'FlashNestData');
+  if (process.env.FLASHNEST_PORTABLE === '1') return path.join(path.dirname(app.getPath('exe')), 'FlashNestData');
+  return app.getPath('userData');
+}
+
+function sendToRenderer(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+}
+
+// 在在线页的 webview 里扫描 DOM / 内联脚本 / 资源列表里出现的 .swf 地址。
+// 未安装 Flash 插件的 Chromium 不会真的请求 <embed>/<object> 里的 SWF，
+// 所以只靠网络请求嗅探会漏掉大部分网站；这里主动把页面里写明的 SWF 地址找出来。
+const WEBVIEW_SCAN_SCRIPT = `(() => {
+  const found = [];
+  const seen = new Set();
+  const add = (raw) => {
+    if (!raw) return;
+    try {
+      let text = String(raw).trim().replace(/&amp;/g, '&').replace(/^['"]|['"]$/g, '');
+      if (!text) return;
+      const abs = new URL(text, location.href).href;
+      if (!/^https?:/i.test(abs)) return;
+      if (!/\\.swf(?:$|[?#])/i.test(abs)) return;
+      if (seen.has(abs)) return;
+      seen.add(abs);
+      found.push(abs);
+    } catch {}
+  };
+  for (const el of document.querySelectorAll('embed[src],object[data],param[name="movie" i][value],param[name="src" i][value]')) {
+    add(el.getAttribute('src') || el.getAttribute('data') || el.getAttribute('value') || '');
+  }
+  try {
+    for (const r of performance.getEntriesByType('resource')) add(r.name);
+  } catch {}
+  const patterns = [
+    /https?:\\/\\/[^\\s"'<>\\\\]+?\\.swf(?:\\?[^\\s"'<>\\\\]*)?/gi,
+    /["']((?:\\.\\.?\\/|\\/)?[^"'\\s<>\\\\]+\\.swf(?:\\?[^"'\\s<>\\\\]*)?)["']/gi,
+  ];
+  const reInline = /https?:\\/\\/[^\\s"'<>\\\\]+?\\.swf(?:\\?[^\\s"'<>\\\\]*)?/gi;
+  try {
+    for (const s of document.querySelectorAll('script:not([src])')) {
+      const text = s.textContent || '';
+      if (text.length > 400000 || !/\\.swf/i.test(text)) continue;
+      let m;
+      while ((m = reInline.exec(text))) add(m[0]);
+    }
+  } catch {}
+  return { pageUrl: location.href, title: document.title || '', urls: found.slice(0, 24) };
+})()`;
+
+let lastScanAt = 0;
+async function scanWebview(contents) {
+  try {
+    if (!contents || contents.isDestroyed()) return;
+    const now = Date.now();
+    if (now - lastScanAt < 800) return;
+    lastScanAt = now;
+    const info = await contents.executeJavaScript(WEBVIEW_SCAN_SCRIPT, false);
+    if (!info || !Array.isArray(info.urls) || info.urls.length === 0) return;
+    sniffer.setContext({ pageUrl: info.pageUrl || '', title: info.title || '' });
+    for (const url of info.urls) sniffer.add({ url, size: 0, contentType: '', via: 'page' });
+  } catch {
+    // 页面还在跳转或 webview 已销毁时忽略
+  }
+}
+
+function wrapHandler(channel, handler) {
+  ipcMain.handle(channel, async (event, payload) => {
+    try {
+      const data = await handler(payload || {}, event);
+      return { ok: true, ...(data && typeof data === 'object' ? data : { data }) };
+    } catch (error) {
+      if (!(error instanceof AppError)) console.error(`[${channel}]`, error);
+      return { ok: false, error: toPublicError(error) };
+    }
+  });
+}
+
+function currentState() {
+  return {
+    games: store.getGames(),
+    prefs: store.getPrefs(),
+    stats: store.stats(),
+    runtimes: launcher.getRuntimes(),
+    serverBase: localServer ? localServer.urlFor('') : '',
+    appInfo: {
+      name: APP_NAME,
+      version: app.getVersion(),
+      platform: process.platform,
+      dataDir: store.dataDir,
+      isDev: !app.isPackaged,
+    },
+  };
+}
+
+function registerIpc() {
+  ipcMain.handle('app:state', async () => ({ ok: true, ...currentState() }));
+
+  wrapHandler('parse:url', async ({ url }) => {
+    sniffer.beginParse();
+    try {
+      const draft = await parser.parse(url);
+      return { draft };
+    } finally {
+      sniffer.endParse();
+    }
+  });
+
+  wrapHandler('library:saveDraft', async ({ token, draft }) => {
+    sniffer.beginParse();
+    try {
+      return await library.saveDraft({ token, draft });
+    } finally {
+      sniffer.endParse();
+    }
+  });
+
+  wrapHandler('library:saveSniffed', async (meta) => {
+    sniffer.beginParse();
+    try {
+      return await library.saveSniffed(meta);
+    } finally {
+      sniffer.endParse();
+    }
+  });
+
+  wrapHandler('library:play', async ({ id, options }) => launcher.play(id, options || {}));
+
+  wrapHandler('library:update', async ({ id, patch }) => ({ game: await library.updateGame(id, patch) }));
+
+  wrapHandler('library:remove', async ({ id }) => {
+    const result = await library.removeGame(id);
+    return { ...result, state: currentState() };
+  });
+
+  wrapHandler('library:importDialog', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '导入本地 SWF 游戏',
+      buttonLabel: '导入',
+      properties: ['openFile'],
+      filters: process.platform === 'win32'
+        ? [{ name: 'Flash 游戏', extensions: ['swf'] }]
+        : [{ name: 'Flash 游戏', extensions: ['swf', 'SWF'] }, { name: '所有文件', extensions: ['*'] }],
+    });
+    if (result.canceled || !result.filePaths.length) return { canceled: true, results: [] };
+    return { canceled: false, results: await library.importSwfFile(result.filePaths[0]) };
+  });
+
+  wrapHandler('library:importPaths', async ({ paths }) => {
+    if (!Array.isArray(paths) || paths.length === 0) throw new AppError('INVALID_INPUT', '没有收到文件');
+    const results = [];
+    for (const filePath of paths.slice(0, 20)) {
+      if (typeof filePath !== 'string' || !filePath) continue;
+      try {
+        results.push({ ok: true, ...(await library.importSwfFile(filePath)) });
+      } catch (error) {
+        results.push({ ok: false, error: toPublicError(error), fileName: path.basename(filePath) });
+      }
+    }
+    return { results };
+  });
+
+  wrapHandler('library:reveal', async ({ id }) => {
+    const game = store.getGame(id);
+    if (!game) throw new AppError('NOT_FOUND', '本地库里没有这个游戏');
+    const file = path.join(store.gameDir(id), game.fileName || 'game.swf');
+    if (fs.existsSync(file)) shell.showItemInFolder(file);
+    else shell.openPath(store.gameDir(id));
+    return {};
+  });
+
+  wrapHandler('dialog:chooseExecutable', async ({ kind }) => {
+    const isMac = process.platform === 'darwin';
+    const isWin = process.platform === 'win32';
+    const filters = isWin
+      ? [{ name: '可执行程序', extensions: ['exe'] }]
+      : isMac
+        ? [{ name: '应用程序', extensions: ['app'] }, { name: '所有文件', extensions: ['*'] }]
+        : [{ name: '所有文件', extensions: ['*'] }];
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: kind === 'browser' ? '选择支持 Flash 的浏览器' : '选择 Flash 独立播放器',
+      buttonLabel: '选择',
+      properties: isMac ? ['openFile', 'treatPackageAsDirectory'] : ['openFile'],
+      filters,
+    });
+    if (result.canceled || !result.filePaths.length) return { canceled: true };
+    const resolved = resolveExecutable(result.filePaths[0]);
+    if (!resolved) throw new AppError('INVALID_PROGRAM', '这个路径不是可以直接运行的程序');
+    return { canceled: false, path: resolved, fileName: path.basename(resolved) };
+  });
+
+  wrapHandler('prefs:update', async (patch) => {
+    const allowed = {};
+    if (patch && typeof patch === 'object') {
+      if (['auto', 'player', 'browser', 'compatible'].includes(patch.launchMode)) allowed.launchMode = patch.launchMode;
+      if (typeof patch.playerPath === 'string') {
+        if (patch.playerPath === '') allowed.playerPath = '';
+        else {
+          const resolved = resolveExecutable(patch.playerPath);
+          if (!resolved) throw new AppError('INVALID_PROGRAM', '找不到所选的 Flash 播放器，请重新选择');
+          allowed.playerPath = resolved;
+        }
+      }
+      if (typeof patch.browserPath === 'string') {
+        if (patch.browserPath === '') allowed.browserPath = '';
+        else {
+          const resolved = resolveExecutable(patch.browserPath);
+          if (!resolved) throw new AppError('INVALID_PROGRAM', '找不到所选的浏览器，请重新选择');
+          allowed.browserPath = resolved;
+        }
+      }
+      if (typeof patch.lastOnlineUrl === 'string' && /^https?:\/\//i.test(patch.lastOnlineUrl)) {
+        allowed.lastOnlineUrl = patch.lastOnlineUrl;
+      }
+      if (['home', 'local', 'online', 'settings'].includes(patch.lastPage)) allowed.lastPage = patch.lastPage;
+    }
+    const prefs = store.updatePrefs(allowed);
+    return { prefs, runtimes: launcher.getRuntimes(), stats: store.stats() };
+  });
+
+  wrapHandler('runtimes:get', async () => ({ runtimes: launcher.getRuntimes() }));
+
+  wrapHandler('app:openDataDir', async () => {
+    const err = await shell.openPath(store.dataDir);
+    if (err) throw new AppError('OPEN_FAILED', '无法打开数据目录：' + err);
+    return {};
+  });
+
+  wrapHandler('app:openExternal', async ({ url }) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new AppError('INVALID_URL', '只能打开 http/https 链接');
+    await shell.openExternal(url);
+    return {};
+  });
+
+  wrapHandler('sniff:list', async () => ({ items: sniffer.items }));
+
+  wrapHandler('sniff:clear', async () => {
+    sniffer.clear();
+    return {};
+  });
+
+  wrapHandler('sniff:context', async (context) => {
+    sniffer.setContext(context);
+    return {};
+  });
+}
+
+function createMainWindow() {
+  const saved = store.getPrefs().windowBounds;
+  const width = saved && saved.width >= 1020 ? Math.min(saved.width, 1800) : 1240;
+  const height = saved && saved.height >= 680 ? Math.min(saved.height, 1200) : 820;
+
+  mainWindow = new BrowserWindow({
+    width,
+    height,
+    minWidth: 1020,
+    minHeight: 680,
+    show: false,
+    backgroundColor: '#f1f4f0',
+    title: `${APP_NAME} · 小游戏盒`,
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      webviewTag: true,
+      spellcheck: false,
+    },
+  });
+
+  if (saved && saved.x !== undefined && saved.y !== undefined) {
+    try {
+      mainWindow.setPosition(Math.round(saved.x), Math.round(saved.y));
+    } catch {
+      // 屏幕布局变化时忽略旧坐标
+    }
+  }
+
+  mainWindow.once('ready-to-show', () => mainWindow.show());
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('file://')) event.preventDefault();
+  });
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    if (params.partition !== ONLINE_PARTITION) params.partition = ONLINE_PARTITION;
+    if (!/^https?:\/\//i.test(params.src || '')) {
+      // 允许初始空白页；真正加载前由渲染层设置 https 地址
+      if (params.src && params.src !== 'about:blank') event.preventDefault();
+    }
+  });
+
+  mainWindow.on('close', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        if (!mainWindow.isMinimized()) {
+          const bounds = mainWindow.isMaximized() || mainWindow.isFullScreen() ? mainWindow.getNormalBounds() : mainWindow.getBounds();
+          store.updatePrefs({ windowBounds: bounds });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+  });
+
+  mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    if (process.platform === 'win32' || process.platform === 'linux') Menu.setApplicationMenu(null);
+
+    store = new Store(resolveDataDir());
+    store.init();
+
+    const onlineSession = session.fromPartition(ONLINE_PARTITION);
+    sniffer = new SwfSniffer({ session: onlineSession, send: sendToRenderer });
+    http = createHttpClient(onlineSession, {
+      onRenderStart: () => sniffer.beginParse(),
+      onRenderEnd: () => sniffer.endParse(),
+    });
+    parser = new ParseService(http);
+    library = new LibraryService({
+      store,
+      http,
+      parser,
+      trashItem: async (target) => shell.trashItem(target),
+    });
+    localServer = createLocalServer({
+      store,
+      vendorDir: path.join(__dirname, '..', 'vendor', 'ruffle'),
+    });
+    await localServer.start();
+    launcher = new LauncherService({ store, localServer });
+    sniffer.attach();
+
+    app.on('web-contents-created', (_event, contents) => {
+      if (contents.getType() !== 'webview') return;
+      contents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) contents.loadURL(url).catch(() => {});
+        return { action: 'deny' };
+      });
+      const rescan = () => { if (sniffer && sniffer.parsingDepth === 0) scanWebview(contents); };
+      contents.on('did-finish-load', rescan);
+      contents.on('did-stop-loading', rescan);
+      contents.on('did-navigate-in-page', (_e, _url, isMainFrame) => { if (isMainFrame) rescan(); });
+    });
+
+    registerIpc();
+    createMainWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+
+  app.on('before-quit', () => {
+    if (launcher) launcher.closeAll();
+    if (localServer) localServer.stop().catch(() => {});
+  });
+}
+
+process.on('unhandledRejection', (error) => {
+  console.error('[unhandledRejection]', error);
+});

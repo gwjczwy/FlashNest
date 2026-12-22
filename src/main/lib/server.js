@@ -1,0 +1,376 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.swf': 'application/x-shockwave-flash',
+};
+
+const COVER_THEMES = [
+  ['#1f9d55', '#0d6b3a', '#8ff0b2'],
+  ['#e07b39', '#a8461c', '#ffd7a8'],
+  ['#2f7ed8', '#174a8c', '#a9d5ff'],
+  ['#8b5cf6', '#4c2ba8', '#d8c6ff'],
+  ['#e05263', '#8f2334', '#ffc6ce'],
+  ['#0f9b8e', '#075e58', '#a6f4eb'],
+  ['#c58b16', '#7a4f06', '#ffe6a3'],
+];
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function hashString(value) {
+  let h = 0;
+  for (let i = 0; i < value.length; i++) h = ((h << 5) - h + value.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
+function placeholderCoverSvg(title, category) {
+  const text = Array.from(String(title || '游').trim())[0] || '游';
+  const h = hashString(String(title || '') + String(category || ''));
+  const [c1, c2, accent] = COVER_THEMES[h % COVER_THEMES.length];
+  const rotate = 12 + (h % 5) * 7;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="512" height="512">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/>
+    </linearGradient>
+    <radialGradient id="r" cx="0.78" cy="0.16" r="0.72">
+      <stop offset="0" stop-color="${accent}" stop-opacity="0.65"/><stop offset="1" stop-color="${accent}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#g)"/>
+  <rect width="256" height="256" rx="56" fill="url(#r)"/>
+  <g transform="rotate(${rotate} 128 128)" opacity="0.16" fill="none" stroke="#fff" stroke-width="18">
+    <rect x="34" y="34" width="188" height="188" rx="40"/>
+    <rect x="74" y="74" width="108" height="108" rx="24"/>
+  </g>
+  <circle cx="48" cy="208" r="7" fill="#fff" opacity="0.35"/>
+  <circle cx="212" cy="54" r="10" fill="#fff" opacity="0.22"/>
+  <circle cx="216" cy="196" r="4" fill="#fff" opacity="0.4"/>
+  <text x="122" y="154" text-anchor="middle" font-family="'PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif" font-size="104" font-weight="800" fill="#ffffff" opacity="0.96">${escapeHtml(text)}</text>
+  <path d="M174 166l30 0 0 -30" fill="none" stroke="${accent}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+  <text x="128" y="218" text-anchor="middle" font-family="'PingFang SC','Microsoft YaHei',sans-serif" font-size="16" font-weight="600" letter-spacing="2" fill="#ffffff" opacity="0.72">${escapeHtml(category || 'Flash 小游戏')}</text>
+</svg>`;
+}
+
+function fitScript(aspect) {
+  return `(function(){var a=${Number(aspect) || 4 / 3};function fit(){var vw=window.innerWidth,vh=window.innerHeight;var w=vw,h=vw/a;if(h>vh){h=vh;w=vh*a;}var s=document.getElementById('stage');if(s){s.style.width=Math.round(w)+'px';s.style.height=Math.round(h)+'px';}}window.addEventListener('resize',fit);fit();})();`;
+}
+
+function flashPlayHtml(game, { embed = false } = {}) {
+  const aspect = (game.width || 800) / (game.height || 600);
+  const swf = `/games/${encodeURIComponent(game.id)}/game.swf`;
+  const header = embed ? '' : `<header><div class="brand"><span class="dot"></span>${escapeHtml(game.title)}</div><div class="meta">FlashNest · 本机 Flash 播放</div></header>`;
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(game.title)} · FlashNest</title>
+<style>
+  html,body{margin:0;height:100%;background:#0c1210;color:#e9f2ec;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
+  body{display:flex;flex-direction:column}
+  header{height:48px;flex:0 0 48px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;background:#111a16;border-bottom:1px solid rgba(255,255,255,.07);font-size:13px}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:600;letter-spacing:.2px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#3fd579;box-shadow:0 0 0 4px rgba(63,213,121,.14)}
+  .meta{color:#8fa69a;font-size:12px}
+  main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box}
+  #stage{position:relative;max-width:100%;max-height:100%;background:#000;box-shadow:0 22px 60px rgba(0,0,0,.5);border-radius:10px;overflow:hidden}
+  #stage object,#stage embed{display:block;width:100%;height:100%}
+  .fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;color:#b9c9c0;font-size:14px;line-height:1.8}
+</style>
+</head>
+<body>
+${header}
+<main><div id="stage" style="aspect-ratio:${(game.width || 800)}/${(game.height || 600)}">
+  <object id="flash-game" type="application/x-shockwave-flash" data="${swf}" width="100%" height="100%">
+    <param name="movie" value="${swf}">
+    <param name="quality" value="high">
+    <param name="allowScriptAccess" value="always">
+    <param name="allowFullScreen" value="true">
+    <param name="wmode" value="direct">
+    <div class="fallback">当前浏览器没有启用 Flash 插件。<br>请使用已安装 Flash 的浏览器打开这个本地页面，或在 FlashNest 设置里选择 Flash 独立播放器。</div>
+  </object>
+</div></main>
+<script>${embed ? '' : fitScript(aspect)}</script>
+</body>
+</html>`;
+}
+
+function rufflePlayHtml(game, { embed = false } = {}) {
+  const swf = `/games/${encodeURIComponent(game.id)}/game.swf`;
+  const topbar = embed
+    ? `<div class="floating"><span class="pill"><i></i>FlashNest 离线兼容内核</span><button id="fs" title="全屏">全屏</button></div>`
+    : `<header><div class="brand"><span class="dot"></span>${escapeHtml(game.title)}</div><div class="meta">离线兼容预览 · Ruffle 内核</div></header>`;
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(game.title)} · FlashNest 兼容预览</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b100e;color:#e9f2ec;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
+  body{display:flex;flex-direction:column}
+  header{height:48px;flex:0 0 48px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;background:#111a16;border-bottom:1px solid rgba(255,255,255,.07);font-size:13px}
+  .brand{display:flex;align-items:center;gap:9px;font-weight:600}
+  .dot{width:8px;height:8px;border-radius:50%;background:#f0b84b;box-shadow:0 0 0 4px rgba(240,184,75,.15)}
+  .meta{color:#8fa69a;font-size:12px}
+  main{position:relative;flex:1;min-height:0;background:radial-gradient(1200px 600px at 50% 20%,#17231d 0%,#0b100e 70%)}
+  #stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+  #stage ruffle-player{width:100%;height:100%}
+  #loading{position:absolute;inset:0;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;color:#b9c9c0;font-size:14px;pointer-events:none;transition:opacity .35s}
+  #loading.hide{opacity:0}
+  .spinner{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.14);border-top-color:#43d67c;animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .floating{position:fixed;top:12px;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:0 14px;z-index:20;pointer-events:none}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;background:rgba(11,18,15,.62);border:1px solid rgba(255,255,255,.12);font-size:12px;color:#dcebe2;backdrop-filter:blur(8px);pointer-events:auto}
+  .pill i{width:6px;height:6px;border-radius:50%;background:#f0b84b}
+  #fs{pointer-events:auto;cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(11,18,15,.62);color:#e9f2ec;border-radius:999px;padding:7px 14px;font-size:12px;backdrop-filter:blur(8px)}
+  #fs:hover{background:rgba(36,52,43,.9)}
+  .err{max-width:480px;text-align:center;line-height:1.8;color:#ffd9d9;padding:24px}
+</style>
+</head>
+<body>
+${topbar}
+<main>
+  <div id="stage"></div>
+  <div id="loading"><div class="spinner"></div><span>正在唤醒离线兼容内核…</span></div>
+</main>
+<script src="/ruffle/ruffle.js"></script>
+<script>
+window.RufflePlayer = window.RufflePlayer || {};
+window.RufflePlayer.config = Object.assign({
+  autoplay: "on",
+  unmuteOverlay: "hidden",
+  splashScreen: false,
+  letterbox: "on",
+  scale: "showAll",
+  quality: "high",
+  allowScriptAccess: true,
+  openUrlMode: "confirm",
+  showSwfDownload: false
+}, window.RufflePlayer.config || {});
+(function(){
+  var loading = document.getElementById('loading');
+  var stage = document.getElementById('stage');
+  function fail(msg){ loading.innerHTML = '<div class="err">'+msg+'</div>'; }
+  try {
+    var ruffle = window.RufflePlayer.newest();
+    if(!ruffle) throw new Error('内核尚未就绪');
+    var player = ruffle.createPlayer();
+    player.style.width = '100%';
+    player.style.height = '100%';
+    stage.appendChild(player);
+    var p = typeof player.load === 'function' ? player : (typeof player.ruffle === 'function' ? player.ruffle() : player);
+    var maybe = p.load({ url: ${JSON.stringify(swf)} });
+    if(maybe && typeof maybe.then === 'function') {
+      maybe.then(function(){ loading.classList.add('hide'); }).catch(function(e){ fail('游戏加载失败：' + (e && e.message ? e.message : e)); });
+    } else {
+      setTimeout(function(){ loading.classList.add('hide'); }, 500);
+    }
+    setTimeout(function(){ loading.classList.add('hide'); }, 4000);
+  } catch (e) {
+    fail('离线兼容内核启动失败：' + (e && e.message ? e.message : e));
+  }
+  var fs = document.getElementById('fs');
+  if(fs) fs.addEventListener('click', function(){
+    var el = stage.querySelector('ruffle-player') || document.documentElement;
+    if (el.requestFullscreen) el.requestFullscreen().catch(function(){ document.documentElement.requestFullscreen().catch(function(){}); });
+  });
+})();
+</script>
+</body>
+</html>`;
+}
+
+function send(res, status, headers, body) {
+  res.writeHead(status, headers);
+  if (body === undefined) res.end();
+  else res.end(body);
+}
+
+function serveFile(res, filePath, { contentType, cache = 'no-cache' } = {}) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+    return;
+  }
+  res.writeHead(200, {
+    'Content-Type': contentType || MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': cache,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+function createLocalServer({ store, vendorDir }) {
+  let port = 0;
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        send(res, 405, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Method not allowed');
+        return;
+      }
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const pathname = decodeURIComponent(url.pathname);
+
+      if (pathname === '/health') {
+        send(res, 200, { 'Content-Type': 'application/json; charset=utf-8' }, JSON.stringify({ ok: true, name: 'FlashNest', port }));
+        return;
+      }
+
+      let m = /^\/cover\/([a-z0-9_\-]+)$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        if (!game) {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        const cover = store.findCoverFile(m[1]);
+        if (cover) {
+          serveFile(res, cover, { cache: 'public, max-age=3600' });
+        } else {
+          const svg = placeholderCoverSvg(game.title, game.category);
+          send(res, 200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }, svg);
+        }
+        return;
+      }
+
+      m = /^\/games\/([a-z0-9_\-]+)\/game\.swf$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        if (!game) {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        const filePath = path.join(store.gameDir(game.id), game.fileName || 'game.swf');
+        let stat;
+        try {
+          stat = fs.statSync(filePath);
+        } catch {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        const headers = {
+          'Content-Type': 'application/x-shockwave-flash',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-cache',
+          'Content-Disposition': 'inline; filename="game.swf"',
+        };
+        const range = req.headers.range;
+        if (range) {
+          const rm = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+          if (rm) {
+            let start = rm[1] === '' ? null : Number(rm[1]);
+            let end = rm[2] === '' ? null : Number(rm[2]);
+            if (start === null && end !== null) {
+              start = Math.max(0, stat.size - end);
+              end = stat.size - 1;
+            } else {
+              if (start === null) start = 0;
+              if (end === null || end >= stat.size) end = stat.size - 1;
+            }
+            if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < stat.size) {
+              res.writeHead(206, {
+                ...headers,
+                'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+                'Content-Length': end - start + 1,
+              });
+              if (req.method === 'HEAD') res.end();
+              else fs.createReadStream(filePath, { start, end }).pipe(res);
+              return;
+            }
+            res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+            res.end();
+            return;
+          }
+        }
+        res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+        if (req.method === 'HEAD') res.end();
+        else fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      m = /^\/play\/([a-z0-9_\-]+)$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        if (!game) {
+          send(res, 404, { 'Content-Type': 'text/html; charset=utf-8' }, '<!doctype html><meta charset="utf-8"><body style="background:#0c1210;color:#fff;font-family:sans-serif;padding:40px">没有找到这个本地游戏。</body>');
+          return;
+        }
+        const engine = url.searchParams.get('engine') === 'ruffle' ? 'ruffle' : 'flash';
+        const embed = url.searchParams.get('embed') === '1';
+        const html = engine === 'ruffle' ? rufflePlayHtml(game, { embed }) : flashPlayHtml(game, { embed });
+        send(res, 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, req.method === 'HEAD' ? undefined : html);
+        return;
+      }
+
+      if (pathname.startsWith('/ruffle/')) {
+        const name = pathname.slice('/ruffle/'.length);
+        if (!/^[a-z0-9_.\-]+$/i.test(name) || name.includes('..')) {
+          send(res, 400, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Bad path');
+          return;
+        }
+        const filePath = path.join(vendorDir, name);
+        if (!filePath.startsWith(vendorDir + path.sep)) {
+          send(res, 400, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Bad path');
+          return;
+        }
+        serveFile(res, filePath, { cache: 'public, max-age=86400' });
+        return;
+      }
+
+      send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+    } catch (error) {
+      send(res, 500, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Internal error: ' + error.message);
+    }
+  });
+
+  return {
+    server,
+    get port() {
+      return port;
+    },
+    start() {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+          port = server.address().port;
+          resolve(port);
+        });
+      });
+    },
+    stop() {
+      return new Promise((resolve) => server.close(() => resolve()));
+    },
+    urlFor(pathname) {
+      return `http://127.0.0.1:${port}${pathname}`;
+    },
+  };
+}
+
+module.exports = { createLocalServer, placeholderCoverSvg, escapeHtml };

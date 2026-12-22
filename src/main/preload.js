@@ -1,0 +1,40 @@
+'use strict';
+
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const invoke = (channel, payload) => ipcRenderer.invoke(channel, payload);
+
+contextBridge.exposeInMainWorld('flashnest', {
+  getState: () => invoke('app:state'),
+  parseUrl: (url) => invoke('parse:url', { url }),
+  saveDraft: (payload) => invoke('library:saveDraft', payload),
+  saveSniffed: (payload) => invoke('library:saveSniffed', payload),
+  play: (id, options) => invoke('library:play', { id, options: options || {} }),
+  updateGame: (id, patch) => invoke('library:update', { id, patch }),
+  removeGame: (id) => invoke('library:remove', { id }),
+  importSwf: () => invoke('library:importDialog'),
+  importSwfPaths: (paths) => invoke('library:importPaths', { paths }),
+  chooseExecutable: (kind) => invoke('dialog:chooseExecutable', { kind }),
+  updatePrefs: (patch) => invoke('prefs:update', patch),
+  getRuntimes: () => invoke('runtimes:get'),
+  openDataDir: () => invoke('app:openDataDir'),
+  openExternal: (url) => invoke('app:openExternal', { url }),
+  revealGame: (id) => invoke('library:reveal', { id }),
+
+  sniffList: () => invoke('sniff:list'),
+  sniffClear: () => invoke('sniff:clear'),
+  sniffSetContext: (context) => invoke('sniff:context', context),
+  onSniffFound: (callback) => {
+    const listener = (_event, item) => callback(item);
+    ipcRenderer.on('sniff:found', listener);
+    return () => ipcRenderer.removeListener('sniff:found', listener);
+  },
+
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file);
+    } catch {
+      return '';
+    }
+  },
+});
