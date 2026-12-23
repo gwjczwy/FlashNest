@@ -81,3 +81,44 @@ test('extractFrames 与 extractDimensions 读取 iframe 和页面宽高变量', 
   assert.deepEqual(extractDimensions('var _w = "960"; var _h = "540";'), { width: 960, height: 540 });
   assert.deepEqual(extractDimensions('nothing here'), { width: 0, height: 0 });
 });
+
+test('extractGuide 解析 4399 游戏页的操作指南、如何开始、游戏目标', () => {
+  const { extractGuide } = require('../src/main/lib/parse/html');
+  const html = `
+    <b class="guide">操作指南 (本游戏合适16岁以上用户)</b>
+    <div class="cf" id="GameKey">
+      <ul><li><SPAN class=ico_c_mouseleft></SPAN>射击</li><li><SPAN class=ico_c_wasd></SPAN>人物方向</li></ul>
+    </div>
+    <div class="content">键盘W A S D控制人物移动，鼠标射击。</div>
+    <b class="guide">如何开始</b>
+    <div class="content">游戏加载完成后，点击 NEW GAME 即可开始。</div>
+    <b class="guide">游戏目标</b>
+    <div class="content">消灭所有怪兽。</div>`;
+  const guide = extractGuide(html);
+  assert.ok(guide && guide.sections.length === 3);
+  assert.equal(guide.sections[0].title, '操作指南');
+  assert.deepEqual(guide.sections[0].rows[0], { keys: ['鼠标左键'], text: '射击' });
+  assert.deepEqual(guide.sections[0].rows[1], { keys: ['W A S D'], text: '人物方向' });
+  assert.equal(guide.sections[1].title, '如何开始');
+  assert.equal(guide.sections[1].rows[0].text, '游戏加载完成后，点击 NEW GAME 即可开始。');
+  assert.equal(guide.sections[2].title, '游戏目标');
+});
+
+test('extractGuide 解析 7k7k 游戏页的玩法说明与按键组合', () => {
+  const { extractGuide } = require('../src/main/lib/parse/html');
+  const html = `
+    <div class="play_wanfa_c">
+      <p class="game_wanfa_p1">1.操作说明</p>
+      <p class="game_wanfa_p2"><span class='flash_icon_box'><i data-text="p1" class="flash_icon1 fil_key_p1"></i></span>
+      <span class='flash_icon_box'><i data-text="wasd" class="flash_icon1 fil_key_wasd"></i></span>水女孩移动</p>
+      <p class="game_wanfa_p1">2.如何开始</p>
+      <p class="game_wanfa_p2">点击 play 即可开始。</p>
+    </div>`;
+  const guide = extractGuide(html);
+  assert.ok(guide && guide.sections.length === 2);
+  assert.equal(guide.sections[0].title, '操作说明');
+  assert.deepEqual(guide.sections[0].rows[0], { keys: ['P1', 'W A S D'], text: '水女孩移动' });
+  assert.equal(guide.sections[1].title, '如何开始');
+  assert.equal(guide.sections[1].rows[0].text, '点击 play 即可开始。');
+  assert.equal(extractGuide('<html><body><h1>没有说明</h1></body></html>'), null);
+});

@@ -8,13 +8,191 @@ const { detectRuntimes } = require('./runtime');
 const { AppError } = require('./errors');
 const { buildH5Index } = require('./h5');
 const { USER_AGENT } = require('./http');
+const { extractGuide } = require('./parse/html');
 
 class LauncherService {
-  constructor({ store, localServer }) {
+  constructor({ store, localServer, http }) {
     this.store = store;
     this.localServer = localServer;
+    this.http = http || null;
     this.playWindows = new Map();
+    this.guideWindows = new Map();
+    this.guideFetching = new Map();
+    this.guideMiss = new Set();
     this.lastRuntimes = null;
+  }
+
+  /**
+   * 取游戏的「操作指南 / 如何开始 / 游戏目标」等说明。
+   * 新保存的游戏在保存时已经写进 meta.guide；旧游戏在首次播放时联网补抓并缓存到本地。
+   */
+  async ensureGuide(game) {
+    if (game && game.guide && Array.isArray(game.guide.sections) && game.guide.sections.length) return game.guide;
+    if (!game) return null;
+    if (this.guideMiss.has(game.id)) return null;
+    const pageUrl = (game.source && game.source.pageUrl) || '';
+    if (!/^https?:\/\//i.test(pageUrl) || !this.http || typeof this.http.fetchText !== 'function') return null;
+    if (this.guideFetching.has(game.id)) return this.guideFetching.get(game.id);
+    const task = (async () => {
+      try {
+        const page = await this.http.fetchText(pageUrl, { referer: pageUrl, timeout: 8000 });
+        const guide = extractGuide((page && page.html) || '');
+        if (guide && guide.sections.length) {
+          const updated = this.store.updateGame(game.id, { guide });
+          this.store.writeGameMeta(updated).catch(() => {});
+          return guide;
+        }
+      } catch {
+        // 离线或页面打不开：保留已有信息，不影响游戏本身启动
+      }
+      this.guideMiss.add(game.id);
+      return null;
+    })();
+    this.guideFetching.set(game.id, task);
+    try {
+      return await task;
+    } finally {
+      this.guideFetching.delete(game.id);
+    }
+  }
+
+  /** 把操作指南悬浮窗放到游戏窗口旁边（右侧优先，空间不够放左侧，再不行贴屏幕内） */
+  placeGuideBeside(win, anchor) {
+    if (!win || win.isDestroyed()) return;
+    let area;
+    let anchorBounds = null;
+    if (anchor && !anchor.isDestroyed()) {
+      try {
+        anchorBounds = anchor.getBounds();
+      } catch {
+        anchorBounds = null;
+      }
+    }
+    try {
+      area = anchorBounds ? screen.getDisplayMatching(anchorBounds).workArea : screen.getPrimaryDisplay().workArea;
+    } catch {
+      return;
+    }
+    const [w, h] = win.getSize();
+    let x;
+    let y;
+    if (anchorBounds) {
+      const gap = 12;
+      const leftLimit = area.x + 8;
+      const rightLimit = area.x + area.width - 8;
+      if (anchorBounds.x + anchorBounds.width + gap + w <= rightLimit) {
+        // 1) 游戏窗口右侧放得下
+        x = anchorBounds.x + anchorBounds.width + gap;
+      } else if (anchorBounds.x - gap - w >= leftLimit) {
+        // 2) 左侧放得下
+        x = anchorBounds.x - gap - w;
+      } else if (anchorBounds.width + gap + w <= rightLimit - leftLimit) {
+        // 3) 两侧都放不下但屏幕整体能容纳：把游戏窗口靠左挪一点，给指南腾出位置
+        try {
+          anchor.setPosition(leftLimit, anchorBounds.y);
+          anchorBounds.x = leftLimit;
+        } catch {
+          // 挪动失败就按原位置继续
+        }
+        x = anchorBounds.x + anchorBounds.width + gap;
+      } else {
+        // 4) 屏幕实在太窄：贴右边缘，允许少量遮挡
+        x = rightLimit - w;
+      }
+      y = anchorBounds.y + Math.round(Math.max(0, Math.min(56, (anchorBounds.height - h) / 2)));
+    } else {
+      x = area.x + area.width - w - 18;
+      y = area.y + Math.round((area.height - h) / 2);
+    }
+    x = Math.max(area.x + 8, Math.min(area.x + area.width - w - 8, x));
+    y = Math.max(area.y + 8, Math.min(area.y + area.height - h - 8, y));
+    win.setPosition(Math.round(x), Math.round(y), false);
+  }
+
+  /**
+   * 独立的「操作指南」悬浮窗：不抢游戏焦点、浮在其它窗口上方、可拖动/缩放/关闭。
+   * 说明文字随游戏保存在本地，断网也能看。
+   */
+  async openGuideWindow(game, anchor) {
+    if (!game) return null;
+    const key = 'guide:' + game.id;
+    const existing = this.guideWindows.get(key);
+    await this.ensureGuide(game);
+    if (existing && !existing.isDestroyed()) {
+      existing.loadURL(this.localServer.urlFor(`/guide/${encodeURIComponent(game.id)}`)).catch(() => {});
+      if (existing.isMinimized()) existing.restore();
+      this.placeGuideBeside(existing, anchor);
+      existing.showInactive();
+      return existing;
+    }
+
+    const width = 320;
+    const height = 440;
+    const win = new BrowserWindow({
+      width,
+      height,
+      minWidth: 250,
+      minHeight: 220,
+      show: false,
+      frame: false,
+      backgroundColor: '#f4f8f5',
+      resizable: true,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      roundedCorners: true,
+      hasShadow: true,
+      autoHideMenuBar: true,
+      title: `操作指南 · ${game.title}`,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    win.setMenuBarVisibility(false);
+    try {
+      win.setAlwaysOnTop(true, 'floating');
+    } catch {
+      // ignore
+    }
+    const localBase = this.localServer.urlFor('');
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!url.startsWith(localBase)) event.preventDefault();
+    });
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type === 'keyDown' && input.key === 'Escape') {
+        event.preventDefault();
+        if (!win.isDestroyed()) win.close();
+      }
+    });
+    win.once('ready-to-show', () => {
+      if (!win.isDestroyed()) win.showInactive();
+    });
+    win.on('closed', () => this.guideWindows.delete(key));
+    this.guideWindows.set(key, win);
+    this.placeGuideBeside(win, anchor);
+    if (anchor && !anchor.isDestroyed()) {
+      // 游戏窗口真正显示后位置才最终确定，再贴靠一次
+      anchor.once('show', () => {
+        if (!win.isDestroyed()) this.placeGuideBeside(win, anchor);
+      });
+    }
+    win.loadURL(this.localServer.urlFor(`/guide/${encodeURIComponent(game.id)}`)).catch(() => {});
+    return win;
+  }
+
+  /** 只打开操作指南悬浮窗（本地库卡片的「操作指南」菜单） */
+  async showGuide(id) {
+    const game = this.store.getGame(id);
+    if (!game) throw new AppError('NOT_FOUND', '本地库里没有这个游戏');
+    const anchor = this.playWindows.get(id) || this.playWindows.get('h5:' + id) || null;
+    await this.openGuideWindow(game, anchor);
+    return { ok: true };
   }
 
   getRuntimes() {
@@ -67,6 +245,8 @@ class LauncherService {
         const url = this.localServer.urlFor(`/play/${encodeURIComponent(id)}?engine=flash`);
         this.spawnDetached(browser.path, [`--app=${url}`, '--window-size=1024,768']);
       }
+      // 外部播放器/浏览器窗口旁边也浮出操作指南
+      this.openGuideWindow(game, null).catch(() => {});
     } catch (error) {
       throw new AppError('LAUNCH_FAILED', `启动播放程序失败：${error.message}`);
     }
@@ -295,6 +475,8 @@ class LauncherService {
 
     const entryUrl = `${localBase}/h5/${game.id}/${entryRec.host}${entryRec.pathname}${entryRec.search || ''}`;
     win.loadURL(entryUrl).catch(() => {});
+    // 游戏独立窗口 + 旁边的操作指南悬浮窗
+    this.openGuideWindow(game, win).catch(() => {});
     return Promise.resolve({ reused: false });
   }
 
@@ -358,6 +540,8 @@ class LauncherService {
 
     const url = this.localServer.urlFor(`/play/${encodeURIComponent(game.id)}?engine=ruffle&embed=1`);
     win.loadURL(url).catch(() => {});
+    // 游戏独立窗口 + 旁边的操作指南悬浮窗
+    this.openGuideWindow(game, win).catch(() => {});
     return Promise.resolve({ reused: false });
   }
 
@@ -370,6 +554,14 @@ class LauncherService {
       }
     }
     this.playWindows.clear();
+    for (const win of this.guideWindows.values()) {
+      try {
+        if (!win.isDestroyed()) win.destroy();
+      } catch {
+        // ignore
+      }
+    }
+    this.guideWindows.clear();
   }
 }
 

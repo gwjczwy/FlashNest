@@ -899,6 +899,7 @@
         </div>
       </div>
       ${menuOpen ? `<div class="card-menu" data-menu-id="${escapeHtml(game.id)}">
+        <button data-action="guide" data-id="${escapeHtml(game.id)}" type="button">${icon('book', 15)}操作指南</button>
         <button data-action="rename" data-id="${escapeHtml(game.id)}" type="button">${icon('edit', 15)}重命名 / 改分类</button>
         <button data-action="reveal" data-id="${escapeHtml(game.id)}" type="button">${icon('folder', 15)}打开文件位置</button>
         <button class="danger" data-action="delete" data-id="${escapeHtml(game.id)}" type="button">${icon('trash', 15)}删除游戏</button>
@@ -1002,6 +1003,14 @@
     } else if (action === 'menu') {
       state.openMenuId = state.openMenuId === id ? null : id;
       renderLocalBody();
+    } else if (action === 'guide' && game) {
+      state.openMenuId = null;
+      renderLocalBody();
+      try {
+        await api.showGuide(id);
+      } catch (error) {
+        showToast((error && error.message) || '打开操作指南失败', 'error');
+      }
     } else if (action === 'rename' && game) {
       state.openMenuId = null;
       openRenameModal(id);

@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractFrames, extractDimensions,
+  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractFrames, extractDimensions, extractGuide,
 } = require('../html');
 
 /**
@@ -36,6 +36,7 @@ async function parse(rawUrl, ctx) {
         coverUrl: extractCover(html, finalUrl) || (parentInfo ? parentInfo.coverUrl : ''),
         width: dims.width || (parentInfo ? parentInfo.width : 0),
         height: dims.height || (parentInfo ? parentInfo.height : 0),
+        guide: extractGuide(html),
         truePage: finalUrl,
         swfCandidates,
         source: {

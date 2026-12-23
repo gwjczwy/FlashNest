@@ -6,6 +6,7 @@ const path = require('node:path');
 const {
   buildH5Index, findH5Resource, h5HostAllowed, mimeForResource, extForResource, sha1,
 } = require('./h5');
+const { renderGuideHtml } = require('./guide');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -523,6 +524,19 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
           return;
         }
         serveH5File(req, res, filePath, hit);
+        return;
+      }
+
+      // 操作指南悬浮窗：独立无边框小窗加载的说明页（离线可用）
+      m = /^\/guide\/([a-z0-9_\-]+)$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        if (!game) {
+          send(res, 404, { 'Content-Type': 'text/html; charset=utf-8' }, '<!doctype html><meta charset="utf-8"><body style="font-family:sans-serif;padding:24px">没有找到这个本地游戏。</body>');
+          return;
+        }
+        const html = renderGuideHtml(game);
+        send(res, 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, req.method === 'HEAD' ? undefined : html);
         return;
       }
 

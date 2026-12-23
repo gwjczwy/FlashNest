@@ -267,6 +267,162 @@ function extractDimensions(html) {
   return { width: 0, height: 0 };
 }
 
+const ICON_KEY_NAMES = {
+  mouseleft: '鼠标左键',
+  mouseright: '鼠标右键',
+  mousemiddle: '鼠标中键',
+  mouse: '鼠标',
+  wasd: 'W A S D',
+  arrows: '方向键',
+  arrow: '方向键',
+  arrowkeys: '方向键',
+  space: '空格',
+  spacebar: '空格',
+  enter: '回车',
+  shift: 'Shift',
+  ctrl: 'Ctrl',
+  alt: 'Alt',
+  tab: 'Tab',
+  esc: 'Esc',
+  p1: 'P1',
+  p2: 'P2',
+};
+
+function keyLabelFromToken(raw) {
+  const token = String(raw || '').trim().toLowerCase()
+    .replace(/^fil_key_/, '')
+    .replace(/^ico_c_/, '')
+    .replace(/[_\-]+/g, ' ')
+    .trim();
+  if (!token) return '';
+  const compact = token.replace(/\s+/g, '');
+  if (ICON_KEY_NAMES[compact]) return ICON_KEY_NAMES[compact];
+  if (/^[a-z0-9]{1,8}$/.test(compact)) return compact.toUpperCase();
+  return '';
+}
+
+function cleanGuideTitle(raw) {
+  return stripTags(raw || '')
+    .replace(/^\s*(?:\d+\s*[.、．)）]|[一二三四五六七八九十]+\s*[、.．])\s*/, '')
+    .replace(/\s*[（(][^（）()]{0,40}[）)]\s*$/, '')
+    .replace(/\s*[:：]\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
+}
+
+function pushGuideRow(rows, keys, text) {
+  const uniq = [];
+  for (const raw of keys || []) {
+    const k = String(raw || '').trim();
+    if (k && !uniq.includes(k)) uniq.push(k);
+  }
+  const cleanText = stripTags(text || '').slice(0, 500);
+  if (uniq.length === 0 && !cleanText) return;
+  rows.push({ keys: uniq.slice(0, 6), text: cleanText });
+}
+
+/** 4399 游戏页：<b class="guide">操作指南</b> + <div id="GameKey"> / <div class="content"> */
+function parse4399Guide(html) {
+  const sections = [];
+  const re = /<b\b[^>]*class=["'][^"']*\bguide\b[^"']*["'][^>]*>([\s\S]*?)<\/b>\s*<div\b([^>]*)>([\s\S]*?)<\/div>/gi;
+  let m;
+  while ((m = re.exec(html)) && sections.length < 8) {
+    const attrs = m[2] || '';
+    if (!/\bclass=["'][^"']*\b(?:content|cf)\b/i.test(attrs) && !/\bid=["']GameKey["']/i.test(attrs)) continue;
+    const title = cleanGuideTitle(m[1]) || '操作指南';
+    const body = m[3];
+    const rows = [];
+    const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+    let lm;
+    while ((lm = liRe.exec(body)) && rows.length < 24) {
+      const inner = lm[1];
+      const keys = [];
+      const iconRe = /<span\b[^>]*\bico_c_([a-z0-9_]+)/gi;
+      let im;
+      while ((im = iconRe.exec(inner))) {
+        const k = keyLabelFromToken(im[1]);
+        if (k) keys.push(k);
+      }
+      const plain = inner.replace(/<span\b[^>]*>[\s\S]*?<\/span>/gi, ' ');
+      pushGuideRow(rows, keys, plain);
+    }
+    if (!rows.length) pushGuideRow(rows, [], body);
+    if (rows.length) sections.push({ title, rows });
+  }
+  return sections;
+}
+
+/** 7k7k 游戏页：<p class="game_wanfa_p1">1.操作说明</p> + <p class="game_wanfa_p2">…</p> */
+function parse7k7kGuide(html) {
+  const sections = [];
+  const p1Re = /<p\b[^>]*class=["'][^"']*game_wanfa_p1[^"']*["'][^>]*>([\s\S]*?)<\/p>/gi;
+  const marks = [];
+  let m;
+  while ((m = p1Re.exec(html)) && marks.length < 12) {
+    marks.push({ title: cleanGuideTitle(m[1]) || '操作说明', index: m.index, end: p1Re.lastIndex });
+  }
+  for (let i = 0; i < marks.length && sections.length < 8; i++) {
+    const from = marks[i].end;
+    const to = i + 1 < marks.length ? marks[i + 1].index : Math.min(html.length, from + 5000);
+    const chunk = html.slice(from, to);
+    const rows = [];
+    const p2Re = /<p\b[^>]*class=["'][^"']*game_wanfa_p2[^"']*["'][^>]*>([\s\S]*?)<\/p>/gi;
+    let pm;
+    while ((pm = p2Re.exec(chunk)) && rows.length < 24) {
+      const inner = pm[1];
+      const keys = [];
+      const iconRe = /<(?:i|span|em)\b[^>]*\bfil_key_([a-z0-9_]+)[^>]*>/gi;
+      let im;
+      while ((im = iconRe.exec(inner))) {
+        const dt = /\bdata-text=["']([^"']+)["']/i.exec(im[0]);
+        const k = keyLabelFromToken(dt ? dt[1] : im[1]);
+        if (k) keys.push(k);
+      }
+      const plain = inner
+        .replace(/<span\b[^>]*class=["'][^"']*flash_icon_box[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, ' ')
+        .replace(/<i\b[^>]*><\/i>/gi, ' ');
+      pushGuideRow(rows, keys, plain);
+    }
+    if (!rows.length) pushGuideRow(rows, [], chunk.slice(0, 600));
+    if (rows.length) sections.push({ title: marks[i].title, rows });
+  }
+  return sections;
+}
+
+/** 其他站点：识别常见的游戏说明容器 */
+function parseGenericGuide(html) {
+  const sections = [];
+  const re = /<(?:div|section|dl)\b[^>]*(?:id|class)=["'][^"']*(?:game[_-]?(?:intro|guide|desc|description|instruction|help)|gameIntro|gameGuide|guide[_-]?box)[^"']*["'][^>]*>/i;
+  const m = re.exec(html);
+  if (!m) return sections;
+  const slice = html.slice(re.lastIndex, re.lastIndex + 3000);
+  const text = stripTags((slice.split(/<\/div>|<\/section>|<\/dl>/i)[0] || '').slice(0, 1500)).slice(0, 600);
+  if (text.length >= 8) sections.push({ title: '游戏说明', rows: [{ keys: [], text }] });
+  return sections;
+}
+
+/**
+ * 从游戏页提取「操作指南 / 如何开始 / 游戏目标」等说明，随游戏一起保存到本地，
+ * 之后在独立播放窗口旁边的悬浮窗里离线查看。
+ */
+function extractGuide(html) {
+  const source = String(html || '');
+  if (!source) return null;
+  let sections = parse4399Guide(source);
+  if (!sections.length) sections = parse7k7kGuide(source);
+  if (!sections.length) sections = parseGenericGuide(source);
+  const out = [];
+  for (const sec of sections) {
+    if (!sec || !sec.title || !Array.isArray(sec.rows) || !sec.rows.length) continue;
+    const seen = out.some((s) => s.title === sec.title && JSON.stringify(s.rows) === JSON.stringify(sec.rows));
+    if (seen) continue;
+    out.push(sec);
+  }
+  if (!out.length) return null;
+  return { sections: out.slice(0, 8) };
+}
+
 module.exports = {
   decodeEntities,
   stripTags,
@@ -283,5 +439,6 @@ module.exports = {
   extractSwfCandidates,
   extractFrames,
   extractDimensions,
+  extractGuide,
   CATEGORY_WORDS,
 };

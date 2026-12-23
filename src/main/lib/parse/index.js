@@ -5,7 +5,7 @@ const { AppError } = require('../errors');
 const { resolveGameSwf } = require('./resolver');
 const { parseSwfHeader } = require('../swf');
 const {
-  cleanSiteTitle, extractSwfCandidates, extractTitle, extractCategory, extractCover, resolveUrl,
+  cleanSiteTitle, extractSwfCandidates, extractTitle, extractCategory, extractCover, resolveUrl, extractGuide,
 } = require('./html');
 const adapter4399 = require('./adapters/site4399');
 const adapter7k7k = require('./adapters/site7k7k');
@@ -216,6 +216,7 @@ class ParseService {
       coverUrl,
       width: 0,
       height: 0,
+      guide: extractGuide(info.html || ''),
       truePage,
       swfCandidates: candidates,
       source: {
@@ -241,6 +242,7 @@ class ParseService {
       coverUrl: chosen.coverUrl || '',
       width: Number(chosen.width) || 0,
       height: Number(chosen.height) || 0,
+      guide: chosen.guide || null,
       size: 0,
       entryUrl,
       source: {
@@ -284,6 +286,7 @@ class ParseService {
       coverUrl: draft.coverUrl || '',
       width,
       height,
+      guide: draft.guide || null,
       swfUrl: resolved.swfUrl,
       size: resolved.buffer.length,
       swfVersion: header.version,
@@ -303,6 +306,7 @@ class ParseService {
       title,
       category: meta.category || '其他',
       coverUrl: meta.coverUrl || '',
+      guide: meta.guide || null,
       truePage: pageUrl,
       referer: pageUrl,
       swfCandidates: [swfUrl],

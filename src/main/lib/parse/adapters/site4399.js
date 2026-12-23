@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractDimensions, resolveUrl,
+  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractDimensions, extractGuide, resolveUrl,
 } = require('../html');
 
 const SITE = { key: '4399', name: '4399小游戏' };
@@ -78,6 +78,8 @@ async function parse(rawUrl, ctx) {
     if (!hasSwf) entryUrl = prefetched.finalUrl || trueUrl;
   }
 
+  const guide = extractGuide(play.html) || extractGuide(origin.html);
+
   if (entryUrl) {
     const dims = extractDimensions(play.html);
     const title = extractTitle(play.html) || extractTitle(origin.html);
@@ -90,6 +92,7 @@ async function parse(rawUrl, ctx) {
       coverUrl: cover || '',
       width: dims.width || 0,
       height: dims.height || 0,
+      guide,
       entryUrl,
       truePage: entryUrl,
       swfCandidates: [],
@@ -120,6 +123,7 @@ async function parse(rawUrl, ctx) {
     coverUrl: cover || '',
     width: dims.width,
     height: dims.height,
+    guide,
     truePage: truth.finalUrl || trueUrl,
     swfCandidates,
     source: {

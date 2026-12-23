@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('flashnest', {
   saveSniffed: (payload) => invoke('library:saveSniffed', payload),
   play: (id, options) => invoke('library:play', { id, options: options || {} }),
   updateGame: (id, patch) => invoke('library:update', { id, patch }),
+  showGuide: (id) => invoke('library:guide', { id }),
   removeGame: (id) => invoke('library:remove', { id }),
   importSwf: () => invoke('library:importDialog'),
   importSwfPaths: (paths) => invoke('library:importPaths', { paths }),

@@ -165,6 +165,8 @@ function registerIpc() {
 
   wrapHandler('library:update', async ({ id, patch }) => ({ game: await library.updateGame(id, patch) }));
 
+  wrapHandler('library:guide', async ({ id }) => launcher.showGuide(id));
+
   wrapHandler('library:remove', async ({ id }) => {
     const result = await library.removeGame(id);
     return { ...result, state: currentState() };
@@ -407,7 +409,7 @@ if (!gotLock) {
       },
     });
     await localServer.start();
-    launcher = new LauncherService({ store, localServer });
+    launcher = new LauncherService({ store, localServer, http });
     sniffer.attach();
 
     app.on('web-contents-created', (_event, contents) => {

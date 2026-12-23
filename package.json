@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node --test tests/swf.test.js tests/html.test.js tests/store.test.js tests/h5.test.js",
+    "test": "node --test tests/swf.test.js tests/html.test.js tests/store.test.js tests/h5.test.js tests/guide.test.js",
     "test:e2e": "node scripts/e2e.js",
     "icons": "node scripts/make-icons.js",
     "screenshots": "node scripts/capture-screenshots.js",

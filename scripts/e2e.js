@@ -160,7 +160,6 @@ async function main() {
 
     // ------------------------------------------------------ 启动游戏（兼容内核）
     log('点击「开始游戏」');
-    const newWindowPromise = app.waitForEvent('window', { timeout: 20000 }).catch(() => null);
     await win.click('#local-body .card-play-btn');
     // 没有本机 Flash 时会出现「还差一个播放环境」引导
     const guide = await waitFor(async () => {
@@ -175,10 +174,28 @@ async function main() {
       await shot(win, '04-runtime-guide.png');
       await win.click('#modal-root [data-guide="compatible"]');
     }
-    const playWin = await newWindowPromise;
+    const playWin = await waitFor(() => app.windows().find((w) => /\/play\//.test(w.url())), {
+      timeout: 20000, interval: 200, label: '本地播放窗口出现',
+    }).catch(() => null);
     if (!playWin) {
       log('未打开新窗口（可能直接调用了外部播放器），跳过兼容内核画面校验');
     } else {
+      // 独立游戏窗口旁边应自动浮出操作指南悬浮窗
+      const guideWin = await waitFor(() => app.windows().find((w) => /\/guide\//.test(w.url())), {
+        timeout: 8000, interval: 200, label: '操作指南悬浮窗出现',
+      }).catch(() => null);
+      if (guideWin) {
+        await guideWin.waitForLoadState('domcontentloaded').catch(() => {});
+        const heads = await waitFor(async () => {
+          const list = await guideWin.locator('.card h2').allTextContents().catch(() => []);
+          return list.length ? list : null;
+        }, { timeout: 5000, label: '操作指南内容渲染' });
+        assert.ok(heads.some((h) => /操作指南|操作说明/.test(h)), '指南悬浮窗应包含操作指南');
+        log('操作指南悬浮窗正常', `${heads.join(' / ')}`);
+        await shot(guideWin, '05b-guide-window.png');
+      } else {
+        throw new Error('启动游戏后没有出现操作指南悬浮窗');
+      }
       await playWin.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
       const playUrl = playWin.url();
       assert.match(playUrl, /^http:\/\/127\.0\.0\.1:\d+\/play\//, '新窗口应加载本地播放页');

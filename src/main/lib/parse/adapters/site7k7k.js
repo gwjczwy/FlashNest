@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractDimensions,
+  extractTitle, extractCategory, extractCover, extractSwfCandidates, extractDimensions, extractGuide,
 } = require('../html');
 
 const SITE = { key: '7k7k', name: '7k7k小游戏' };
@@ -24,6 +24,7 @@ async function parse(rawUrl, ctx) {
   const dims = extractDimensions(page.html);
   const category = extractCategory(page.html);
   const cover = extractCover(page.html, page.finalUrl || pageUrl);
+  const guide = extractGuide(page.html);
 
   return {
     title: extractTitle(page.html),
@@ -31,6 +32,7 @@ async function parse(rawUrl, ctx) {
     coverUrl: cover || '',
     width: dims.width,
     height: dims.height,
+    guide,
     truePage: page.finalUrl || pageUrl,
     swfCandidates,
     source: {
