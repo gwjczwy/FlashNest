@@ -13,3 +13,6 @@ Thumbs.db
 .flashnest-data/
 tests/.tmp/
 docs/screenshots/*.tmp.png
+
+# WorkBuddy 工作区记忆/配置
+.workbuddy/
