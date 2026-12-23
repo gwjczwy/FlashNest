@@ -3,6 +3,7 @@
 > 把 4399、7k7k 上的经典 Flash 小游戏收进本地，保存一次，以后断网也能直接打开，不用每次重新等加载。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Build](https://github.com/gwjczwy/FlashNest/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/gwjczwy/FlashNest/actions/workflows/build.yml)
 [![Electron](https://img.shields.io/badge/Electron-31.7.7-47848F.svg)](https://www.electronjs.org/)
 [![Ruffle](https://img.shields.io/badge/Ruffle-0.8.0%20offline-orange.svg)](https://ruffle.rs/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#打包与分发)
