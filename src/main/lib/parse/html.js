@@ -1,5 +1,7 @@
 'use strict';
 
+const { isNoiseSwfUrl } = require('../swf-filter');
+
 /**
  * 轻量 HTML 读取工具：不依赖 DOM 库，足以应付小游戏站点的静态页面解析。
  * 对于确实由 JS 动态渲染的页面，主进程还会用隐藏的浏览器窗口兜底。
@@ -219,6 +221,7 @@ function extractSwfCandidates(html, pageUrl) {
     const url = resolveUrl(raw, pageUrl);
     if (!url) return;
     if (!/\.swf(?:$|[?#])/i.test(url)) return;
+    if (isNoiseSwfUrl(url)) return; // 4399/7k7k 页面辅助/评论区小 SWF 不是游戏本体
     if (!found.includes(url)) found.push(url);
   };
 

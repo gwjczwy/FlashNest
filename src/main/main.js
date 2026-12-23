@@ -467,6 +467,12 @@ if (!gotLock) {
         }
       },
     });
+    // 启动时清掉历史重复保存的卡片和被误存的站点界面 SWF（移入回收目录，不直接删除）
+    try {
+      await library.dedupeSavedGames();
+    } catch {
+      // 清理失败不影响启动
+    }
     localServer = createLocalServer({
       store,
       vendorDir: path.join(__dirname, '..', 'vendor', 'ruffle'),

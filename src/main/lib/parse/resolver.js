@@ -2,6 +2,7 @@
 
 const { isSwfBuffer, parseSwfHeader, extractSwfRefs } = require('../swf');
 const { AppError } = require('../errors');
+const { isNoiseSwfUrl } = require('../swf-filter');
 
 const MAX_LOADER_SIZE = 1024 * 1024; // 超过 1MB 的游戏基本不会只是加载器
 const MAX_FILE_SIZE = 300 * 1024 * 1024;
@@ -26,8 +27,11 @@ function resolveRef(ref, baseUrl) {
  */
 async function resolveGameSwf({ swfCandidates, ctx, referer, onTrace }) {
   const trace = [];
-  if (!Array.isArray(swfCandidates) || swfCandidates.length === 0) {
-    throw new AppError('NO_SWF', '这个页面里没有找到 Flash 游戏文件');
+  const usable = (Array.isArray(swfCandidates) ? swfCandidates : []).filter((u) => u && !isNoiseSwfUrl(u));
+  if (usable.length === 0) {
+    throw new AppError('NO_SWF', swfCandidates && swfCandidates.length
+      ? '这个页面只找到站点的辅助 SWF，没有找到 Flash 游戏本体'
+      : '这个页面里没有找到 Flash 游戏文件');
   }
 
   const visited = new Set();
@@ -66,7 +70,7 @@ async function resolveGameSwf({ swfCandidates, ctx, referer, onTrace }) {
       let best = self;
       for (const childRef of refs) {
         const childUrl = resolveRef(childRef, got.finalUrl || url);
-        if (!childUrl || childUrl === (got.finalUrl || url)) continue;
+        if (!childUrl || childUrl === (got.finalUrl || url) || isNoiseSwfUrl(childUrl)) continue;
         const child = await follow(childUrl, depth + 1, got.finalUrl || url);
         if (!child) continue;
         // 小加载器（<64KB）引用的有效 SWF 基本就是真游戏；稍大的文件只在子文件更大时才替换
@@ -81,7 +85,7 @@ async function resolveGameSwf({ swfCandidates, ctx, referer, onTrace }) {
     return self;
   }
 
-  const candidates = swfCandidates.slice(0, 4);
+  const candidates = usable.slice(0, 4);
   let best = null;
   for (const candidate of candidates) {
     const resolved = await follow(candidate, 0, referer);

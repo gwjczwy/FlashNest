@@ -15,6 +15,8 @@ function isNoiseSwfUrl(url) {
   if (/(?:^|\/)(?:objtest|detect|flashcheck|checkflash|playercheck)\w*\.swf$/.test(p)) return true;
   // 4399 页面用来做点击统计 / 画幅辅助的极小 SWF（如 /flash/cell.swf，550x12），不是游戏本体
   if (/(?:^|\/)cell\.swf$/.test(p)) return true;
+  // 4399 评论区/页面组件用的小图标 SWF（如 /comment/img/up.swf），随评论 iframe 一起出现，不是游戏本体
+  if (/(?:^|\/)comment\//.test(p)) return true;
   return false;
 }
 

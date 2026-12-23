@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { AppError } = require('../errors');
 const { resolveGameSwf } = require('./resolver');
 const { parseSwfHeader } = require('../swf');
+const { isNoiseSwfUrl } = require('../swf-filter');
 const {
   cleanSiteTitle, extractSwfCandidates, extractTitle, extractCategory, extractCover, resolveUrl, extractGuide,
 } = require('./html');
@@ -185,7 +186,7 @@ class ParseService {
     if (!info) return null;
     const candidates = [];
     const push = (u) => {
-      if (u && /\.swf(?:$|[?#])/i.test(u) && !candidates.includes(u)) candidates.push(u);
+      if (u && /\.swf(?:$|[?#])/i.test(u) && !isNoiseSwfUrl(u) && !candidates.includes(u)) candidates.push(u);
     };
     for (const u of info.swfs || []) push(u);
     let truePage = info.url || url;

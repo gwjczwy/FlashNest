@@ -30,7 +30,9 @@ async function parse(rawUrl, ctx) {
     playUrl = new URL(next[0], 'https://www.4399.com').toString();
   }
 
-  const play = await ctx.fetchText(playUrl, { referer: originUrl });
+  const play = playUrl === originUrl && /_strGamePath\s*=\s*["'][^"']+["']/i.test(origin.html)
+    ? origin
+    : await ctx.fetchText(playUrl, { referer: originUrl });
   const pathMatch = /_strGamePath\s*=\s*["']([^"']+)["']/i.exec(play.html);
   if (!pathMatch) return null;
   const gamePath = pathMatch[1].trim();
@@ -108,8 +110,16 @@ async function parse(rawUrl, ctx) {
     };
   }
 
-  const truth = prefetched || (await ctx.fetchText(trueUrl, { referer: playUrl }));
-  const swfCandidates = extractSwfCandidates(truth.html, truth.finalUrl || trueUrl);
+  // 有些 4399 游戏（多为较早的 Flash）_strGamePath 直接就是游戏本体 .swf（如
+  // /upload_swf/ftp2/haibo/20101207/4.swf），过去按“包装页 .htm”去抓会把二进制当网页解析，
+  // 找不到候选后回退浏览器渲染，结果误存页面 UI 小 SWF。这里直接把它当游戏本体下载。
+  const isDirectSwf = /\.swf$/i.test(gamePath.split('?')[0]);
+  const truth = isDirectSwf
+    ? { html: '', finalUrl: trueUrl, contentType: 'application/x-shockwave-flash' }
+    : (prefetched || (await ctx.fetchText(trueUrl, { referer: playUrl })));
+  const swfCandidates = isDirectSwf
+    ? [trueUrl]
+    : extractSwfCandidates(truth.html, truth.finalUrl || trueUrl);
   if (swfCandidates.length === 0) return null;
 
   const dims = extractDimensions(play.html);
@@ -124,14 +134,15 @@ async function parse(rawUrl, ctx) {
     width: dims.width,
     height: dims.height,
     guide,
-    truePage: truth.finalUrl || trueUrl,
+    // 本体直接是 SWF 时用播放页作来源页，下载 Referer 与封面请求才符合 4399 的校验
+    truePage: isDirectSwf ? playUrl : (truth.finalUrl || trueUrl),
     swfCandidates,
     source: {
       site: SITE.key,
       siteName: SITE.name,
       pageUrl: originUrl,
       playPageUrl: playUrl,
-      truePage: truth.finalUrl || trueUrl,
+      truePage: isDirectSwf ? playUrl : (truth.finalUrl || trueUrl),
     },
     adapter: SITE.key,
   };

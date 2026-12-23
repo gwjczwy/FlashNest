@@ -516,6 +516,24 @@
     state.parsing = true;
     const restore = btn ? setButtonBusy(btn, '正在嗅探下载…') : null;
     if (btn) btn.disabled = true;
+    // 下载前先查重：这个游戏页已经保存过（或正在保存）就不重复解析/下载
+    const pageKey = onlineGameKey(url);
+    const already = pageKey ? findSavedGameByPageKey(pageKey) : null;
+    if (already) {
+      showToast('已在本地库里：' + already.title + '，不用重复下载', 'info');
+      state.parsing = false;
+      if (restore) restore();
+      if (btn) btn.disabled = false;
+      return;
+    }
+    if (pageKey && onlineSavingKeys.has(pageKey)) {
+      showToast('这个游戏正在保存中，请稍候…', 'info');
+      state.parsing = false;
+      if (restore) restore();
+      if (btn) btn.disabled = false;
+      return;
+    }
+    if (pageKey) onlineSavingKeys.add(pageKey);
     try {
       await syncSniffList();
       let parsed = null;
@@ -565,6 +583,7 @@
       showToast('嗅探下载失败：' + (error && error.message ? error.message : '未知错误'), 'error');
     } finally {
       state.parsing = false;
+      if (pageKey) onlineSavingKeys.delete(pageKey);
       if (restore) restore();
       if (btn) btn.disabled = false;
     }
@@ -1366,6 +1385,8 @@
     // 点进游戏即可直接玩；本地已经保存过的直接启动，不会重复下载。
     let handledAutoFlashKey = '';
     let autoFlashBusy = false;
+    // 正在自动/手动保存的 4399/7k7k 游戏页 key：避免自动保存还没结束时又点一次下载，重复抓同一游戏
+    const onlineSavingKeys = new Set();
 
     function onlineGameKey(rawUrl) {
       let u;
@@ -1404,8 +1425,9 @@
     }
 
     async function openOnlineFlashGame(key, url) {
-      if (!key || autoFlashBusy) return;
+      if (!key || autoFlashBusy || onlineSavingKeys.has(key)) return;
       autoFlashBusy = true;
+      onlineSavingKeys.add(key);
       try {
         // 已经保存过就什么都不做：进入页面只负责自动收录，不自动打开独立游戏窗口
         if (findSavedGameByPageKey(key)) return;
@@ -1433,10 +1455,11 @@
         showToast((saved.duplicate ? '已保存过：' : '已自动保存到本地：') + saved.game.title + '（到「本地游戏」里点开始游戏）', 'success');
       } catch (error) {
         showToast('自动保存失败：' + (error && error.message ? error.message : '未知错误'), 'error');
-      } finally {
-        autoFlashBusy = false;
-      }
+    } finally {
+      autoFlashBusy = false;
+      onlineSavingKeys.delete(key);
     }
+  }
 
     function maybeAutoOpenOnlineFlash(rawUrl) {
       if (state.page !== 'online') return;

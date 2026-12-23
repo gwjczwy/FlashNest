@@ -28,22 +28,58 @@ function makeId() {
   return 'g' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
 }
 
-/** 4399 同一游戏的 /flash/123.htm 与 /flash/123_1.htm 视为同一个来源页。 */
-function sameGamePage(a, b) {
-  const norm = (value) => {
-    try {
-      const u = new URL(String(value || ''));
-      const host = u.hostname.replace(/^www\./i, '').toLowerCase();
-      let p = u.pathname.toLowerCase().replace(/\/+$/, '');
-      if (/(^|\.)4399\.com$/.test(host)) p = p.replace(/^\/flash\/(\d+)_\d+\.html?$/i, '/flash/$1.htm');
-      return host + p;
-    } catch {
-      return '';
+/** 同一游戏在不同站点入口下的来源页归一化：www 前缀、hash、4399 的 _1/_2 分页、7k7k 的 swf/flash。 */
+function pageKey(value) {
+  try {
+    const u = new URL(String(value || ''));
+    if (!/^https?:$/.test(u.protocol)) return '';
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    let p = u.pathname.toLowerCase().replace(/\/+$/, '');
+    if (/(^|\.)4399\.com$/.test(host)) {
+      p = p.replace(/^\/(?:flash|html5)\/(\d+)(?:_\d+)?\.html?$/i, '/flash/$1.htm');
+    } else if (/(^|\.)7k7k\.com$/.test(host)) {
+      p = p.replace(/^\/(?:flash|swf)\/(\d+)\.html?$/i, '/flash/$1.htm');
     }
-  };
-  const x = norm(a);
-  const y = norm(b);
+    return host + p;
+  } catch {
+    return '';
+  }
+}
+
+/** H5 入口地址归一化（忽略 hash / query / 末尾斜杠），用于判断两个 H5 记录是否同一游戏。 */
+function entryKey(value) {
+  try {
+    const u = new URL(String(value || ''));
+    if (!/^https?:$/.test(u.protocol)) return '';
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    const p = u.pathname.replace(/\/+$/, '').toLowerCase();
+    return host + p;
+  } catch {
+    return '';
+  }
+}
+
+function sameGamePage(a, b) {
+  const x = pageKey(a);
+  const y = pageKey(b);
   return !!x && x === y;
+}
+
+/** 并发保存保护：同一个 key 正在保存时，后来的调用等待第一次结果并视为重复。 */
+async function runPending(map, key, fn) {
+  if (!key) return fn();
+  const inflight = map.get(key);
+  if (inflight) {
+    const prev = await inflight.catch(() => null);
+    if (prev && prev.game) return { game: prev.game, duplicate: true };
+  }
+  const task = fn();
+  map.set(key, task);
+  try {
+    return await task;
+  } finally {
+    if (map.get(key) === task) map.delete(key);
+  }
 }
 
 function cleanTitle(raw) {
@@ -87,6 +123,8 @@ class LibraryService {
     this.parser = parser;
     this.trashItem = trashItem || null;
     this.captureH5 = captureH5 || null;
+    this.pendingSwf = new Map();
+    this.pendingH5 = new Map();
   }
 
   async saveDraft({ token, draft }) {
@@ -119,6 +157,13 @@ class LibraryService {
     const extPatch = compatPatchFor(payload);
 
     const checksum = crypto.createHash('sha1').update(payload).digest('hex');
+    // 同一个游戏正在保存 / 已经保存过：不再落盘建新卡片
+    return runPending(this.pendingSwf, checksum, () => this._saveSwfDraft({
+      token, cached, payload, buffer, unwrapped, unwrapPatch, gkPatch, extPatch, checksum,
+    }));
+  }
+
+  async _saveSwfDraft({ token, cached, payload, unwrapped, unwrapPatch, gkPatch, extPatch, checksum }) {
     const existing = this.store.findByChecksum(checksum);
     if (existing) {
       await this.cleanupNoiseGames(cached.draft && cached.draft.source && cached.draft.source.pageUrl, existing.id);
@@ -159,6 +204,16 @@ class LibraryService {
           if (token) this.parser.invalidate(token);
           return { game: updated, duplicate: true };
         }
+      }
+    }
+
+    // 同一来源页已经保存过有效游戏（SWF 内容可能不同/更新过）：也视为重复，不再建第二张卡
+    if (pageUrl) {
+      const samePage = this.store.games.find((g) => g.kind !== 'h5' && !isNoiseSavedGame(g) && g.source && sameGamePage(g.source.pageUrl || g.source.truePage, pageUrl));
+      if (samePage) {
+        await this.cleanupNoiseGames(pageUrl, samePage.id);
+        if (token) this.parser.invalidate(token);
+        return { game: this.store.getGame(samePage.id) || samePage, duplicate: true };
       }
     }
 
@@ -237,16 +292,30 @@ class LibraryService {
   }
 
   /** 保存 H5 / HTML5 游戏：运行时捕获页面资源，写入 web/ 与 web-map.json。 */
-  async saveH5Draft({ token, draft }) {
+  async saveH5Draft(args) {
+    const draft = args && args.draft;
+    const page = pageKey(draft && draft.source && (draft.source.pageUrl || draft.source.playPageUrl || draft.source.truePage));
+    const entry = entryKey(draft && draft.entryUrl);
+    // 下载/抓取之前先查重：同一个页面或同一个 H5 入口已经保存过就不再抓取资源；
+    // 同一个游戏正在抓取时（例如自动保存与手动点击同时触发），后来的等待并复用第一次结果。
+    const lockKey = page ? 'page:' + page : (entry ? 'entry:' + entry : '');
+    return runPending(this.pendingH5, lockKey, () => this._saveH5DraftCore(args));
+  }
+
+  async _saveH5DraftCore({ token, draft }) {
     if (!draft || !/^https?:\/\//i.test(draft.entryUrl || '')) {
       throw new AppError('INVALID_URL', '缺少 H5 游戏入口地址，请重新解析');
     }
-    // 同一个游戏页面保存过就直接返回，不再重复抓取；
+    // 同一个游戏页面 / 同一个入口保存过就直接返回，不再重复抓取；
     // 如果以前被嗅探误存成了占位/辅助 SWF（如 cell.swf），忽略它，按 H5 正常保存并清掉旧坏记录。
     const pageUrl = draft.source && draft.source.pageUrl;
-    const existingRaw = pageUrl
-      ? this.store.games.find((g) => g.kind === 'h5' && !isNoiseSavedGame(g) && g.source && sameGamePage(g.source.pageUrl || g.source.truePage, pageUrl))
-      : null;
+    const entryUrlKey = entryKey(draft.entryUrl);
+    const existingRaw = this.store.games.find((g) => {
+      if (g.kind !== 'h5' || isNoiseSavedGame(g) || !g.source) return false;
+      const samePage = pageUrl && sameGamePage(g.source.pageUrl || g.source.playPageUrl || g.source.truePage, pageUrl);
+      const sameEntry = entryUrlKey && entryKey(g.entryUrl || g.entryFinalUrl) === entryUrlKey;
+      return samePage || sameEntry;
+    });
     const existing = existingRaw ? this.store.getGame(existingRaw.id) : null;
     if (existing) {
       await this.cleanupNoiseGames(pageUrl, existing.id);
@@ -383,9 +452,61 @@ class LibraryService {
   async saveSniffed(meta) {
     if (!meta || !meta.swfUrl) throw new AppError('INVALID_URL', '缺少游戏文件地址');
     if (isNoiseSwfUrl(meta.swfUrl)) throw new AppError('NO_SWF', '这个 SWF 是页面辅助文件，不是游戏本体');
+    // 下载前先按嗅探到的游戏地址查重：本地已有就不再下载
+    const saved = this.store.games.find((g) => {
+      if (g.kind === 'h5' || isNoiseSavedGame(g)) return false;
+      const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
+      return urls.includes(meta.swfUrl);
+    });
+    if (saved) return { game: this.store.getGame(saved.id) || saved, duplicate: true, draft: null };
     const draft = await this.parser.fromSniffed(meta.swfUrl, meta);
     const result = await this.saveDraft({ token: draft.token, draft });
     return { ...result, draft };
+  }
+
+  /**
+   * 启动时清理历史重复记录：同一 H5 入口/页面、同一 SWF 校验和、同一来源页只保留最早的一条；
+   * 被误存的站点界面 SWF（如 4399 评论区 up.swf）也一并移入回收目录。文件不直接删除。
+   */
+  async dedupeSavedGames() {
+    const removed = [];
+    const seen = new Set();
+    for (const g of [...this.store.games]) {
+      if (g.source && g.source.site === 'local') continue;
+      const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
+      if (urls.some((u) => u && isNoiseSwfUrl(u))) {
+        try {
+          await this.removeGame(g.id);
+          removed.push({ id: g.id, title: g.title, reason: 'noise' });
+        } catch {
+          // 单个清理失败不影响启动
+        }
+        continue;
+      }
+      if (isNoiseSavedGame(g)) continue;
+      const keys = [];
+      if (g.kind === 'h5') {
+        const ek = entryKey(g.entryUrl || g.entryFinalUrl);
+        const pk = pageKey(g.source && (g.source.pageUrl || g.source.playPageUrl || g.source.truePage));
+        if (ek) keys.push('h5-entry:' + ek);
+        if (pk) keys.push('h5-page:' + pk);
+      } else {
+        if (g.checksum) keys.push('swf-sum:' + g.checksum);
+        const pk = pageKey(g.source && (g.source.pageUrl || g.source.truePage));
+        if (pk) keys.push('swf-page:' + pk);
+      }
+      if (keys.some((k) => seen.has(k))) {
+        try {
+          await this.removeGame(g.id);
+          removed.push({ id: g.id, title: g.title, reason: 'duplicate' });
+        } catch {
+          // 单个清理失败不影响启动
+        }
+        continue;
+      }
+      for (const k of keys) seen.add(k);
+    }
+    return removed;
   }
 
   /** 删掉同一游戏页面上以前被占位/检测 SWF 误存的坏记录（真实游戏保留）。 */
