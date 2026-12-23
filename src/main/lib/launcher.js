@@ -213,7 +213,8 @@ class LauncherService {
     }
 
     const prefs = this.store.getPrefs();
-    const mode = options.engine || prefs.launchMode || 'auto';
+    // 默认直接用内置兼容内核启动；只有用户在设置里明确选了本机播放器 / Flash 浏览器才走外部程序
+    const mode = options.engine || prefs.launchMode || 'compatible';
     const swfPath = path.join(this.store.gameDir(id), game.fileName || 'game.swf');
 
     if (mode === 'compatible') {
@@ -233,10 +234,13 @@ class LauncherService {
       if (!browser) return this.noRuntime('没有找到支持 Flash 的浏览器（如 360 极速/安全、QQ、搜狗等），请在设置里手动指定');
       engine = 'browser';
     } else {
-      // auto：本机 Flash 优先，其次 Flash 浏览器；都没有时让界面引导用户选择
+      // 旧的 auto：有本机播放器/浏览器就用，都没有时退回内置兼容内核（不再弹引导卡住）
       if (player) engine = 'player';
       else if (browser) engine = 'browser';
-      else return this.noRuntime();
+      else {
+        await this.openCompatible(game);
+        return { ok: true, engine: 'compatible', game: this.record(id) };
+      }
     }
 
     try {
@@ -246,8 +250,6 @@ class LauncherService {
         const url = this.localServer.urlFor(`/play/${encodeURIComponent(id)}?engine=flash`);
         this.spawnDetached(browser.path, [`--app=${url}`, '--window-size=1024,768']);
       }
-      // 外部播放器/浏览器窗口旁边也浮出操作指南
-      this.openGuideWindow(game, null).catch(() => {});
     } catch (error) {
       throw new AppError('LAUNCH_FAILED', `启动播放程序失败：${error.message}`);
     }
@@ -480,10 +482,9 @@ class LauncherService {
     win.on('closed', () => this.playWindows.delete('h5:' + game.id));
     this.playWindows.set('h5:' + game.id, win);
 
-    const entryUrl = `${localBase}/h5/${game.id}/${entryRec.host}${entryRec.pathname}${entryRec.search || ''}`;
-    win.loadURL(entryUrl).catch(() => {});
-    // 游戏独立窗口 + 旁边的操作指南悬浮窗
-    this.openGuideWindow(game, win).catch(() => {});
+    // 用带右侧指南伸缩框的本地壳页包住 H5 入口（iframe 里跑真实游戏）
+    const shellUrl = `${localBase}/play/${encodeURIComponent(game.id)}?engine=h5`;
+    win.loadURL(shellUrl).catch(() => {});
     return Promise.resolve({ reused: false });
   }
 
@@ -553,8 +554,7 @@ class LauncherService {
 
     const url = this.localServer.urlFor(`/play/${encodeURIComponent(game.id)}?engine=ruffle&embed=1`);
     win.loadURL(url).catch(() => {});
-    // 游戏独立窗口 + 旁边的操作指南悬浮窗
-    this.openGuideWindow(game, win).catch(() => {});
+    // 操作指南内置在播放页右侧的伸缩框里，随游戏窗口一起关闭
     return Promise.resolve({ reused: false });
   }
 

@@ -161,41 +161,31 @@ async function main() {
     // ------------------------------------------------------ 启动游戏（兼容内核）
     log('点击「开始游戏」');
     await win.click('#local-body .card-play-btn');
-    // 没有本机 Flash 时会出现「还差一个播放环境」引导
-    const guide = await waitFor(async () => {
-      if (await win.locator('#modal-root [data-guide="compatible"]').count()) return 'guide';
-      const s = await getState(win);
-      if ((s.games[0].playCount || 0) > 0) return 'started';
-      return null;
-    }, { timeout: 10000, label: '引导弹窗或直接启动' }).catch(() => null);
-    log('启动方式判定', guide === 'guide' ? '弹出兼容环境引导' : guide === 'started' ? '直接由已配置运行时启动' : '未知');
-
-    if (guide === 'guide') {
-      await shot(win, '04-runtime-guide.png');
-      await win.click('#modal-root [data-guide="compatible"]');
-    }
+    // 默认直接用内置兼容内核启动，不再弹「还差一个播放环境」引导
     const playWin = await waitFor(() => app.windows().find((w) => /\/play\//.test(w.url())), {
       timeout: 20000, interval: 200, label: '本地播放窗口出现',
     }).catch(() => null);
     if (!playWin) {
-      log('未打开新窗口（可能直接调用了外部播放器），跳过兼容内核画面校验');
-    } else {
-      // 独立游戏窗口旁边应自动浮出操作指南悬浮窗
-      const guideWin = await waitFor(() => app.windows().find((w) => /\/guide\//.test(w.url())), {
-        timeout: 8000, interval: 200, label: '操作指南悬浮窗出现',
-      }).catch(() => null);
-      if (guideWin) {
-        await guideWin.waitForLoadState('domcontentloaded').catch(() => {});
-        const heads = await waitFor(async () => {
-          const list = await guideWin.locator('.card h2').allTextContents().catch(() => []);
-          return list.length ? list : null;
-        }, { timeout: 5000, label: '操作指南内容渲染' });
-        assert.ok(heads.some((h) => /操作指南|操作说明/.test(h)), '指南悬浮窗应包含操作指南');
-        log('操作指南悬浮窗正常', `${heads.join(' / ')}`);
-        await shot(guideWin, '05b-guide-window.png');
-      } else {
-        throw new Error('启动游戏后没有出现操作指南悬浮窗');
-      }
+      throw new Error('点击「开始游戏」后没有直接用内置内核打开独立播放窗口');
+    }
+    assert.equal(await win.locator('#modal-root [data-guide]').count(), 0, '默认启动不应弹运行时引导');
+    {
+      // 操作指南应在游戏窗口内右侧的伸缩框里，而不是独立浮窗
+      const heads = await waitFor(async () => {
+        const info = await playWin.evaluate(() => {
+          const tab = document.getElementById('fn-guide-tab');
+          if (!tab) return null;
+          tab.click();
+          return Array.from(document.querySelectorAll('#fn-guide-panel .fg-sec h3')).map((x) => x.textContent);
+        }).catch(() => null);
+        return info && info.length ? info : null;
+      }, { timeout: 8000, interval: 300, label: '游戏窗口内指南伸缩框' });
+      assert.ok(heads.some((h) => /操作指南|操作说明/.test(h)), '游戏窗口右侧伸缩框应包含操作指南');
+      assert.equal(app.windows().filter((w) => /\/guide\//.test(w.url())).length, 0, '不应再弹出独立指南窗口');
+      await playWin.waitForTimeout(400);
+      await shot(playWin, '05b-guide-drawer.png');
+      await playWin.evaluate(() => { const b = document.getElementById('fn-guide-close'); if (b) b.click(); }).catch(() => {});
+      log('游戏窗口内指南伸缩框正常', `${heads.join(' / ')}`);
       await playWin.waitForLoadState('domcontentloaded', { timeout: 20000 }).catch(() => {});
       const playUrl = playWin.url();
       assert.match(playUrl, /^http:\/\/127\.0\.0\.1:\d+\/play\//, '新窗口应加载本地播放页');
@@ -282,10 +272,13 @@ async function main() {
         throw new Error(`嗅探结果保存超时。toast=[${lastToast}] 列表=[${listHtml.replace(/\s+/g, ' ').slice(0, 200)}]`);
       }
     }
-    await waitFor(async () => (await getState(win)).games.length === before + 1, { timeout: 8000, label: '本地库新增游戏' });
-    const stateAfterSniff = await getState(win);
-    const latest = stateAfterSniff.games.find((g) => g.id !== afterRename.id);
-    log('嗅探游戏保存成功', `《${latest.title}》 ${(latest.size / 1024 / 1024).toFixed(2)} MB，分类 ${latest.category}`);
+    // 在线页进入 7k7k 游戏页时可能已经自动保存过同一款游戏；嗅探保存命中已有记录也算成功
+    const stateAfterSniff = await waitFor(async () => {
+      const s = await getState(win);
+      return s.games.some((g) => /森林冰火人|冰火人/.test(g.title || '')) ? s : null;
+    }, { timeout: 8000, label: '本地库有嗅探到的游戏' });
+    const latest = stateAfterSniff.games.find((g) => /森林冰火人|冰火人/.test(g.title || '')) || stateAfterSniff.games.find((g) => g.id !== afterRename.id);
+    log('嗅探游戏保存成功', `《${latest.title}》 ${(latest.size / 1024 / 1024).toFixed(2)} MB，分类 ${latest.category}${stateAfterSniff.games.length === before ? '（在线页已自动入库）' : ''}`);
     assert.match(latest.title, /森林冰火人|冰火人/, '保存的应是页面对应的游戏');
     await shot(win, '07-online-saved.png');
 
@@ -300,7 +293,7 @@ async function main() {
     await win.waitForSelector('#settings-content .settings-wrap', { timeout: 5000 });
     const settingsText = (await win.textContent('#settings-content')).replace(/\s+/g, ' ');
     assert.match(settingsText, /启动方式/, '设置页应包含启动方式');
-    assert.match(settingsText, /兼容预览/, '设置页应包含兼容预览选项');
+    assert.match(settingsText, /内置兼容内核/, '设置页应包含内置兼容内核选项');
     log('设置页渲染正常');
     await shot(win, '08-settings.png');
 

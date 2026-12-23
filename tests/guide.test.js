@@ -29,3 +29,18 @@ test('renderGuideHtml 没有说明时展示空状态', () => {
   assert.ok(html.includes('这个游戏没有附带文字说明'));
   assert.ok(!html.includes('<section class="card">\n    <h2>undefined'));
 });
+
+test('guideDrawerAssets 渲染游戏窗口右侧伸缩框，无说明时返回空', () => {
+  const { guideDrawerAssets } = require('../src/main/lib/guide');
+  const html = guideDrawerAssets({
+    title: '邪恶夜晚4',
+    guide: { sections: [{ title: '操作指南', rows: [{ keys: ['W A S D'], text: '移动' }, { keys: [], text: '躲开<怪物>' }] }] },
+  });
+  assert.ok(html.includes('id="fn-guide-tab"'));
+  assert.ok(html.includes('id="fn-guide-panel"'));
+  assert.ok(html.includes('<kbd>W A S D</kbd>'));
+  assert.ok(html.includes('躲开&lt;怪物&gt;'));
+  assert.ok(html.includes('fn-guide-open'));
+  assert.equal(guideDrawerAssets({ title: '无说明' }), '');
+  assert.equal(guideDrawerAssets({ guide: { sections: [{ title: '操作指南', rows: [] }] } }), '');
+});

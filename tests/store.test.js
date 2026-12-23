@@ -94,6 +94,25 @@ test('Store 统计占用空间（含封面）并校验非法 id', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('Store 默认启动方式为内置内核，旧的 auto 偏好自动迁移', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flashnest-store-'));
+  try {
+    const s1 = new Store(dir);
+    s1.init();
+    assert.equal(s1.getPrefs().launchMode, 'compatible');
+    fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ launchMode: 'auto' }));
+    const s2 = new Store(dir);
+    s2.init();
+    assert.equal(s2.getPrefs().launchMode, 'compatible');
+    fs.writeFileSync(path.join(dir, 'prefs.json'), JSON.stringify({ launchMode: 'player' }));
+    const s3 = new Store(dir);
+    s3.init();
+    assert.equal(s3.getPrefs().launchMode, 'player');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Store 兼容损坏的索引文件：改名留档并以空库启动', () => {
   const dir = tmpDir('corrupt');
   fs.mkdirSync(path.join(dir, 'games'), { recursive: true });

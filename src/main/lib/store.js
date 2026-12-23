@@ -6,7 +6,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const DEFAULT_PREFS = {
-  launchMode: 'auto', // auto | player | browser | compatible
+  launchMode: 'compatible', // compatible（默认，内置内核）| player | browser
   playerPath: '',
   browserPath: '',
   lastOnlineUrl: 'https://www.4399.com/',
@@ -65,6 +65,8 @@ class Store {
     const savedPrefs = readJson(this.prefsFile, null);
     if (savedPrefs && typeof savedPrefs === 'object') {
       this.prefs = { ...DEFAULT_PREFS, ...savedPrefs };
+      // 旧版默认的 auto 迁移为内置内核；其它非法值也回到默认
+      if (!['compatible', 'player', 'browser'].includes(this.prefs.launchMode)) this.prefs.launchMode = 'compatible';
     }
     this.persistLibrary();
     this.persistPrefs();

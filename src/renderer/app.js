@@ -664,7 +664,37 @@
   // 启动游戏 & 无 Flash 时的引导
   // ---------------------------------------------------------------------------
 
+  // 旧版嗅探可能把 4399 的占位/检测 SWF（/jss/objtest.swf，约 484 字节）当成游戏保存；
+  // 这种记录打开只会白屏，播放前先用它的来源页重新解析并修复成真实游戏文件。
+  function isJunkSavedGame(g) {
+    if (!g) return true;
+    const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
+    if (urls.some((u) => u && /(?:^|\/)jss\/|(?:^|\/)(?:objtest|detect|flashcheck|checkflash)\w*\.swf$/i.test(String(u)))) return true;
+    const size = Number(g.size) || 0;
+    return size > 0 && size < 900;
+  }
+
   async function playGame(id, options) {
+    const target = Array.isArray(state.games) ? state.games.find((g) => g.id === id) : null;
+    const sourcePage = target && target.source && (target.source.pageUrl || target.source.truePage);
+    if (target && target.kind !== 'h5' && isJunkSavedGame(target) && /^https?:\/\//i.test(sourcePage || '')) {
+      showToast('这个游戏之前保存的是占位文件，正在重新解析真实文件…', 'info');
+      try {
+        const parsed = await api.parseUrl(sourcePage);
+        if (parsed && parsed.ok && parsed.draft && parsed.draft.kind !== 'h5') {
+          const saved = await api.saveDraft({ token: parsed.draft.token, draft: parsed.draft });
+          if (saved && saved.ok && saved.game && saved.game.id !== id) {
+            await refreshState();
+            showToast('已修复为真实游戏：' + saved.game.title, 'success');
+            return playGame(saved.game.id, options);
+          }
+        }
+      } catch (error) {
+        // 下面统一提示
+      }
+      showToast('这个游戏之前保存的是占位文件，重新解析失败；请到在线页重新保存一次', 'error');
+      return;
+    }
     const res = await api.play(id, options || {});
     if (res && res.ok) {
       recordGameUpdate(res.game);
@@ -726,7 +756,7 @@
             <button class="btn btn-white" data-guide="browser" type="button">选择程序</button>
           </div>
         </div>
-        <div class="parse-note">${icon('shield', 14)}<span>兼容内核适合先试玩；对 Flash 行为要求苛刻的游戏，建议使用本机 Flash。之后可在「设置 → 启动方式」里随时更改。</span></div>
+        <div class="parse-note">${icon('shield', 14)}<span>默认就是内置兼容内核，直接用一个窗口运行；对 Flash 行为要求苛刻的游戏，可在「设置 → 启动方式」里改用本机 Flash。</span></div>
         <div class="modal-actions">
           <button class="btn btn-ghost" data-close type="button">先不启动</button>
         </div>
@@ -749,8 +779,8 @@
             return;
           }
           const patch = kind === 'player'
-            ? { playerPath: picked.path, launchMode: 'auto' }
-            : { browserPath: picked.path, launchMode: 'auto' };
+            ? { playerPath: picked.path, launchMode: 'player' }
+            : { browserPath: picked.path, launchMode: 'browser' };
           const updated = await api.updatePrefs(patch);
           if (!updated || !updated.ok) {
             showToast((updated && updated.error && updated.error.message) || '保存程序路径失败', 'error');
@@ -1270,7 +1300,7 @@
       if (!key || !Array.isArray(state.games)) return null;
       return state.games.find((g) => {
         const page = (g.source && (g.source.pageUrl || g.source.playPageUrl || g.source.truePage)) || '';
-        return onlineGameKey(page) === key;
+        return onlineGameKey(page) === key && !isJunkSavedGame(g);
       }) || null;
     }
 
@@ -1743,15 +1773,14 @@
   function renderSettings() {
     const host = $('#settings-content');
     if (!host) return;
-    const mode = state.prefs.launchMode || 'auto';
+    const mode = state.prefs.launchMode || 'compatible';
     const runtimes = state.runtimes || { players: [], browsers: [] };
     const size = sizeParts(state.stats.totalBytes);
     const playCount = state.stats.playCount || 0;
     const modes = [
-      { id: 'auto', icon: 'sparkles', title: '自动选择', badge: '推荐', desc: '优先使用本机 Flash 播放器或浏览器；都没有时再询问你。' },
-      { id: 'player', icon: 'zap', title: '独立播放器', desc: '始终用本机 Flash 独立播放器打开本地 .swf 文件。' },
+      { id: 'compatible', icon: 'monitor', title: '内置兼容内核', badge: '默认', desc: '点「开始游戏」直接用内置离线 Ruffle 内核独立窗口打开，不依赖本机 Flash。' },
+      { id: 'player', icon: 'zap', title: '独立播放器', desc: '改用本机 Flash 独立播放器打开本地 .swf 文件。' },
       { id: 'browser', icon: 'globe', title: 'Flash 浏览器', desc: '用支持 Flash 的浏览器打开本地播放页，窗口更接近网页版。' },
-      { id: 'compatible', icon: 'monitor', title: '兼容预览', desc: '始终使用内置的离线 Ruffle 内核，不依赖本机 Flash。' },
     ];
     const version = (state.appInfo && state.appInfo.version) || '0.1.0';
     const dataDir = (state.appInfo && state.appInfo.dataDir) || '';
@@ -1769,7 +1798,7 @@
         <div class="settings-card-head">
           <div>
             <h2>${icon('play', 18)}启动方式</h2>
-            <p>本机装有 Flash 时优先用原生 Flash 播放，兼容性最好；没有安装也能用内置兼容内核直接试玩。</p>
+            <p>默认用内置兼容内核直接启动，不用装 Flash；只有你明确切到「独立播放器 / Flash 浏览器」才会调用本机程序。</p>
           </div>
           <button class="btn btn-white btn-sm" data-action="refresh-runtimes" type="button">${icon('refresh', 15)}重新检测</button>
         </div>
@@ -1785,7 +1814,7 @@
           ${runtimeBoxHtml('player')}
           ${runtimeBoxHtml('browser')}
         </div>
-        <div class="rt-note">${icon('info', 14)}<span>「自动选择」会先用已检测到的独立播放器，其次是 Flash 浏览器；两者都没有时会弹出引导，让你选择本机程序或直接用内置兼容内核。当前检测到 ${runtimes.players.length} 个播放器、${runtimes.browsers.length} 个 Flash 浏览器。</span></div>
+        <div class="rt-note">${icon('info', 14)}<span>默认「内置兼容内核」：点「开始游戏」直接在独立窗口里运行，操作指南收在窗口右侧的伸缩框里。对 Flash 行为要求苛刻的游戏，再切到「独立播放器」或「Flash 浏览器」；当前检测到 ${runtimes.players.length} 个播放器、${runtimes.browsers.length} 个 Flash 浏览器。</span></div>
       </section>
 
       <section class="settings-card">
@@ -1846,7 +1875,7 @@
         state.prefs = res.prefs;
         state.runtimes = res.runtimes;
         renderSettings();
-        const label = { auto: '自动选择', player: '独立播放器', browser: 'Flash 浏览器', compatible: '兼容预览' }[mode] || mode;
+        const label = { auto: '内置兼容内核', player: '独立播放器', browser: 'Flash 浏览器', compatible: '内置兼容内核' }[mode] || mode;
         showToast('启动方式已切换为：' + label, 'success');
       } else if (action === 'refresh-runtimes') {
         const restore = setButtonBusy(btn, '检测中…');

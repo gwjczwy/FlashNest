@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { isNoiseSwf } = require('./swf-filter');
 
 class SwfSniffer {
   constructor({ session, send }) {
@@ -33,6 +34,7 @@ class SwfSniffer {
       const looksSwf = /\.swf$/i.test(path) || /x-shockwave-flash/.test(contentType);
       if (!looksSwf) return;
       if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(url)) return;
+      if (isNoiseSwf(url, contentLength)) return;
       this.add({ url, size: contentLength, contentType });
     });
   }
@@ -52,6 +54,7 @@ class SwfSniffer {
   }
 
   add({ url, size, contentType }) {
+    if (isNoiseSwf(url, size)) return;
     if (this.items.some((it) => it.url === url)) return;
     let host = '';
     try {

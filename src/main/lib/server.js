@@ -6,7 +6,7 @@ const path = require('node:path');
 const {
   buildH5Index, findH5Resource, h5HostAllowed, mimeForResource, extForResource, sha1,
 } = require('./h5');
-const { renderGuideHtml } = require('./guide');
+const { renderGuideHtml, guideDrawerAssets } = require('./guide');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -117,6 +117,7 @@ ${header}
     <div class="fallback">当前浏览器没有启用 Flash 插件。<br>请使用已安装 Flash 的浏览器打开这个本地页面，或在 FlashNest 设置里选择 Flash 独立播放器。</div>
   </object>
 </div></main>
+${guideDrawerAssets(game)}
 <script>${embed ? '' : fitScript(aspect)}</script>
 </body>
 </html>`;
@@ -161,6 +162,7 @@ ${topbar}
   <div id="stage"></div>
   <div id="loading"><div class="spinner"></div><span>正在唤醒离线兼容内核…</span></div>
 </main>
+${guideDrawerAssets(game)}
 <script src="/ruffle/ruffle.js"></script>
 <script>
 window.RufflePlayer = window.RufflePlayer || {};
@@ -204,6 +206,26 @@ window.RufflePlayer.config = Object.assign({
   });
 })();
 </script>
+</body>
+</html>`;
+}
+
+function h5PlayHtml(game, entrySrc) {
+  const drawer = guideDrawerAssets(game);
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(game.title)} · FlashNest H5</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b100e;overflow:hidden}
+  #h5-frame{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0b100e;display:block}
+</style>
+</head>
+<body>
+<iframe id="h5-frame" src="${escapeHtml(entrySrc)}" allow="autoplay; fullscreen; pointer-lock; gamepad" allowfullscreen></iframe>
+${drawer}
 </body>
 </html>`;
 }
@@ -547,9 +569,22 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
           send(res, 404, { 'Content-Type': 'text/html; charset=utf-8' }, '<!doctype html><meta charset="utf-8"><body style="background:#0c1210;color:#fff;font-family:sans-serif;padding:40px">没有找到这个本地游戏。</body>');
           return;
         }
-        const engine = url.searchParams.get('engine') === 'ruffle' ? 'ruffle' : 'flash';
+        const engineParam = url.searchParams.get('engine');
+        const engine = engineParam === 'ruffle' ? 'ruffle' : engineParam === 'h5' ? 'h5' : 'flash';
         const embed = url.searchParams.get('embed') === '1';
-        const html = engine === 'ruffle' ? rufflePlayHtml(game, { embed }) : flashPlayHtml(game, { embed });
+        let html;
+        if (engine === 'h5') {
+          const state = loadH5(game.id);
+          const entryRec = state && (state.index.byKey.get(state.map.entryKey) || state.index.byBase.get(state.map.entryKey));
+          if (!entryRec) {
+            send(res, 404, { 'Content-Type': 'text/html; charset=utf-8' }, '<!doctype html><meta charset="utf-8"><body style="background:#0c1210;color:#fff;font-family:sans-serif;padding:40px">H5 游戏资源缺失，请重新保存。</body>');
+            return;
+          }
+          const entrySrc = `/h5/${game.id}/${entryRec.host}${entryRec.pathname}${entryRec.search || ''}`;
+          html = h5PlayHtml(game, entrySrc);
+        } else {
+          html = engine === 'ruffle' ? rufflePlayHtml(game, { embed }) : flashPlayHtml(game, { embed });
+        }
         send(res, 200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }, req.method === 'HEAD' ? undefined : html);
         return;
       }

@@ -233,7 +233,7 @@ function registerIpc() {
   wrapHandler('prefs:update', async (patch) => {
     const allowed = {};
     if (patch && typeof patch === 'object') {
-      if (['auto', 'player', 'browser', 'compatible'].includes(patch.launchMode)) allowed.launchMode = patch.launchMode;
+      if (['auto', 'player', 'browser', 'compatible'].includes(patch.launchMode)) allowed.launchMode = patch.launchMode === 'auto' ? 'compatible' : patch.launchMode;
       if (typeof patch.playerPath === 'string') {
         if (patch.playerPath === '') allowed.playerPath = '';
         else {

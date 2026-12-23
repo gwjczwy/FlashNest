@@ -291,4 +291,90 @@ function renderGuideHtml(game) {
 </html>`;
 }
 
-module.exports = { renderGuideHtml };
+
+/**
+ * 嵌在游戏窗口右侧的「操作指南」伸缩抽屉（HTML + CSS + JS 片段）。
+ * 没有说明内容时返回空字符串；有内容时默认收起成右侧竖排标签，点开从右边滑出。
+ */
+function guideDrawerAssets(game) {
+  const sections = (game && game.guide && Array.isArray(game.guide.sections)) ? game.guide.sections : [];
+  const parts = [];
+  for (const section of sections) {
+    const rows = Array.isArray(section && section.rows) ? section.rows : [];
+    const body = rows.map((row) => {
+      const keys = Array.isArray(row && row.keys) ? row.keys.filter(Boolean) : [];
+      const text = row && row.text ? String(row.text) : '';
+      if (!keys.length && !text) return '';
+      const keyHtml = keys.length ? keys.map((k) => `<kbd>${escapeHtml(k)}</kbd>`).join('') : '';
+      const textHtml = text ? `<span class="fg-text">${escapeHtml(text)}</span>` : '';
+      return `<div class="fg-row">${keyHtml}${textHtml}</div>`;
+    }).filter(Boolean).join('');
+    if (!body) continue;
+    parts.push(`<section class="fg-sec"><h3>${escapeHtml(section.title || '操作指南')}</h3>${body}</section>`);
+  }
+  if (!parts.length) return '';
+  return `
+<style>
+#fn-guide-tab{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:60;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 7px;border:0;border-radius:12px 0 0 12px;background:rgba(17,26,22,.9);color:#e9f2ec;font:600 12px/1.2 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35);backdrop-filter:blur(8px);transition:opacity .18s,background .18s}
+#fn-guide-tab:hover{background:rgba(31,157,85,.94)}
+#fn-guide-tab svg{width:16px;height:16px;flex:0 0 auto}
+#fn-guide-tab span{writing-mode:vertical-rl;letter-spacing:2px}
+#fn-guide-panel{position:fixed;top:0;right:0;bottom:0;width:min(310px,82vw);z-index:65;background:rgba(13,21,17,.96);backdrop-filter:blur(12px);border-left:1px solid rgba(255,255,255,.1);box-shadow:-18px 0 44px rgba(0,0,0,.4);color:#e9f2ec;display:flex;flex-direction:column;transform:translateX(102%);transition:transform .22s ease;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;text-align:left}
+body.fn-guide-open #fn-guide-panel{transform:translateX(0)}
+body.fn-guide-open #fn-guide-tab{opacity:0;pointer-events:none}
+#fn-guide-panel .fg-head{display:flex;align-items:center;gap:8px;padding:13px 14px;border-bottom:1px solid rgba(255,255,255,.08);flex:0 0 auto}
+#fn-guide-panel .fg-head strong{font-size:13px;letter-spacing:.5px;flex:1}
+#fn-guide-panel .fg-head svg{width:16px;height:16px;color:#54dd8c}
+#fn-guide-close{width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#dcebe2;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+#fn-guide-close:hover{background:rgba(255,255,255,.14)}
+#fn-guide-close svg{width:13px;height:13px;color:inherit}
+#fn-guide-panel .fg-body{flex:1;min-height:0;overflow:auto;padding:14px 16px 22px;overscroll-behavior:contain}
+#fn-guide-panel .fg-body::-webkit-scrollbar{width:6px}
+#fn-guide-panel .fg-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:999px}
+.fg-sec{margin:0 0 16px}
+.fg-sec:last-child{margin-bottom:0}
+.fg-sec h3{margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:1px;color:#6fdc9d}
+.fg-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:7px 0;font-size:13px;line-height:1.6;color:#dcebe2}
+.fg-row kbd{display:inline-flex;align-items:center;justify-content:center;min-width:24px;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-bottom-width:2px;font:600 11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#f4faf6;white-space:nowrap}
+.fg-row .fg-text{flex:1 1 auto;min-width:0}
+.fg-tip{margin:18px 0 0;padding-top:12px;border-top:1px solid rgba(255,255,255,.08);font-size:11.5px;line-height:1.75;color:#8ba398}
+</style>
+<button id="fn-guide-tab" type="button" aria-label="展开操作指南" aria-expanded="false" title="操作指南">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/><path d="M8 7.5h8M8 11h5"/></svg>
+  <span>操作指南</span>
+</button>
+<aside id="fn-guide-panel" aria-hidden="true" aria-label="操作指南">
+  <div class="fg-head">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/><path d="M8 7.5h8M8 11h5"/></svg>
+    <strong>操作指南</strong>
+    <button id="fn-guide-close" type="button" aria-label="收起操作指南" title="收起">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div class="fg-body">
+    ${parts.join('')}
+    <p class="fg-tip">画面一直黑屏或空白？部分 AS3 / 3D 游戏暂时不被内置兼容内核支持，可以在「设置 → 启动方式」改用本机 Flash 播放器或支持 Flash 的浏览器。</p>
+  </div>
+</aside>
+<script>
+(function(){
+  var body=document.body;
+  var tab=document.getElementById('fn-guide-tab');
+  var panel=document.getElementById('fn-guide-panel');
+  var close=document.getElementById('fn-guide-close');
+  if(!tab||!panel||!close) return;
+  function setOpen(open){
+    body.classList.toggle('fn-guide-open',!!open);
+    panel.setAttribute('aria-hidden',open?'false':'true');
+    tab.setAttribute('aria-expanded',open?'true':'false');
+  }
+  tab.addEventListener('click',function(){ setOpen(true); });
+  close.addEventListener('click',function(){ setOpen(false); });
+  document.addEventListener('keydown',function(e){
+    if(e.key==='Escape' && body.classList.contains('fn-guide-open')){ setOpen(false); e.preventDefault(); e.stopPropagation(); }
+  },true);
+})();
+</script>`;
+}
+
+module.exports = { renderGuideHtml, guideDrawerAssets };

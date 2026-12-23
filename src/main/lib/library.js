@@ -8,12 +8,31 @@ const { AppError } = require('./errors');
 const { isSwfBuffer, parseSwfHeader } = require('./swf');
 const { CATEGORY_WORDS } = require('./parse/html');
 const { extForResource, sha1 } = require('./h5');
+const { isNoiseSavedGame } = require('./swf-filter');
 
 const MAX_SWF_SIZE = 300 * 1024 * 1024;
 const MAX_COVER_SIZE = 8 * 1024 * 1024;
 
 function makeId() {
   return 'g' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
+}
+
+/** 4399 同一游戏的 /flash/123.htm 与 /flash/123_1.htm 视为同一个来源页。 */
+function sameGamePage(a, b) {
+  const norm = (value) => {
+    try {
+      const u = new URL(String(value || ''));
+      const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+      let p = u.pathname.toLowerCase().replace(/\/+$/, '');
+      if (/(^|\.)4399\.com$/.test(host)) p = p.replace(/^\/flash\/(\d+)_\d+\.html?$/i, '/flash/$1.htm');
+      return host + p;
+    } catch {
+      return '';
+    }
+  };
+  const x = norm(a);
+  const y = norm(b);
+  return !!x && x === y;
 }
 
 function cleanTitle(raw) {
@@ -81,6 +100,7 @@ class LibraryService {
     const checksum = crypto.createHash('sha1').update(buffer).digest('hex');
     const existing = this.store.findByChecksum(checksum);
     if (existing) {
+      await this.cleanupNoiseGames(cached.draft && cached.draft.source && cached.draft.source.pageUrl, existing.id);
       if (token) this.parser.invalidate(token);
       return { game: existing, duplicate: true };
     }
@@ -140,6 +160,8 @@ class LibraryService {
       await fsp.writeFile(path.join(tmpDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
       await fsp.rename(tmpDir, dir);
       const game = this.store.addGame(meta);
+      // 新版重新解析成功后，顺手清掉同一页面以前被占位 SWF（如 4399 /jss/objtest.swf）误存的坏记录
+      await this.cleanupNoiseGames(baseDraft.source && baseDraft.source.pageUrl, game.id);
       if (token) this.parser.invalidate(token);
       return { game, duplicate: false };
     } catch (error) {
@@ -296,6 +318,19 @@ class LibraryService {
     const draft = await this.parser.fromSniffed(meta.swfUrl, meta);
     const result = await this.saveDraft({ token: draft.token, draft });
     return { ...result, draft };
+  }
+
+  /** 删掉同一游戏页面上以前被占位/检测 SWF 误存的坏记录（真实游戏保留）。 */
+  async cleanupNoiseGames(pageUrl, keepId) {
+    if (!pageUrl) return;
+    const junk = this.store.games.filter((g) => g.id !== keepId && g.source && sameGamePage(g.source.pageUrl || g.source.truePage, pageUrl) && isNoiseSavedGame(g));
+    for (const old of junk) {
+      try {
+        await this.removeGame(old.id);
+      } catch {
+        // 清理失败不影响新游戏保存
+      }
+    }
   }
 
   async importSwfFile(filePath) {
