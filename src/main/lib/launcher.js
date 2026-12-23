@@ -5,7 +5,7 @@ const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { BrowserWindow, screen, session, shell } = require('electron');
+const { BrowserWindow, screen, session, shell, net } = require('electron');
 const { detectRuntimes } = require('./runtime');
 const { AppError } = require('./errors');
 const { buildH5Index } = require('./h5');
@@ -13,6 +13,7 @@ const { USER_AGENT, ONLINE_PARTITION } = require('./http');
 const { syncLoginCookies } = require('./login');
 const { extractGuide } = require('./parse/html');
 const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
+const { detectExternalDeps, resolveExternalSwf, emptySwf } = require('./ext-deps');
 const { parseSwfHeader } = require('./swf');
 
 class LauncherService {
@@ -25,6 +26,98 @@ class LauncherService {
     this.guideFetching = new Map();
     this.guideMiss = new Set();
     this.lastRuntimes = null;
+    // 老游戏外链兼容：正在使用虚拟域名的站点集合，以及协议拦截是否已安装
+    this.compatHosts = new Set();
+    this.playProtocolInstalled = false;
+  }
+
+  /**
+   * 给内置内核播放会话（persist:play）安装通用外链兼容协议处理器：
+   * - 虚拟域名（如 www.miniclip.com）上的本地播放页/游戏/内核资源转发到本地服务；
+   * - 任意外站 SWF（老门控组件/统计/排行榜等）走 resolveExternalSwf：内置垫片 → 缓存 → 联网/存档站 → 空 SWF 兜底；
+   * - 其余请求保持正常联网。
+   * 该机制是通用的，所有检测到外链组件依赖的游戏自动启用，不需要逐个改游戏。
+   */
+  async ensurePlayProtocol() {
+    if (this.playProtocolInstalled) return;
+    this.playProtocolInstalled = true;
+    const ses = session.fromPartition('persist:play');
+    const handler = async (request) => {
+      const u = (() => { try { return new URL(request.url); } catch { return null; } })();
+      if (!u || (u.protocol !== 'http:' && u.protocol !== 'https:')) {
+        return net.fetch(request, { bypassCustomProtocolHandlers: true });
+      }
+      const host = u.hostname.toLowerCase();
+      const localBase = this.localServer.urlFor('');
+      const localHost = new URL(localBase).hostname.toLowerCase();
+      if (host === localHost || host === '127.0.0.1' || host === 'localhost') {
+        return net.fetch(request, { bypassCustomProtocolHandlers: true });
+      }
+      const isAppPath = /^\/(?:play|games|ruffle|guide|cover|api)(?:\/|$)/.test(u.pathname) || u.pathname === '/favicon.ico';
+      if (isAppPath && this.compatHosts.has(host)) {
+        const gm = /^\/games\/([a-z0-9_\-]+)\/([A-Za-z0-9_.\-]+\.swf)$/i.exec(u.pathname);
+        if (gm) {
+          // 游戏本体/同目录 SWF 直接读本地文件，避免大文件再经本地服务转一圈
+          const game = this.store.getGame(gm[1]);
+          if (game) {
+            const reqFile = gm[2];
+            const fp = reqFile === 'game.swf'
+              ? path.join(this.store.gameDir(game.id), game.fileName || 'game.swf')
+              : path.join(this.store.gameDir(game.id), reqFile);
+            try {
+              const buf = await fsp.readFile(fp);
+              return new Response(buf, {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/x-shockwave-flash',
+                  'Content-Length': String(buf.length),
+                  'Access-Control-Allow-Origin': '*',
+                  'Cache-Control': 'no-cache',
+                },
+              });
+            } catch {
+              /* fallthrough to local server */
+            }
+          }
+        }
+        try {
+          return await net.fetch(localBase + u.pathname + u.search, { bypassCustomProtocolHandlers: true });
+        } catch {
+          /* fallthrough */
+        }
+      }
+      if (/\.swf$/i.test(u.pathname) || /\/swfcontent\/components\//i.test(u.pathname)) {
+        let ext;
+        try {
+          ext = await resolveExternalSwf(request.url, {
+            cacheDir: path.join(this.store.dataDir, 'ext-cache'),
+            referer: (request.headers && typeof request.headers.get === 'function' && request.headers.get('referer')) || '',
+          });
+        } catch {
+          ext = { buffer: emptySwf() };
+        }
+        return new Response(ext.buffer, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/x-shockwave-flash',
+            'Content-Length': String(ext.buffer.length),
+            'Access-Control-Allow-Origin': '*',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+      try {
+        return await net.fetch(request, { bypassCustomProtocolHandlers: true });
+      } catch {
+        return new Response('', { status: 502 });
+      }
+    };
+    try {
+      ses.protocol.handle('http', handler);
+      ses.protocol.handle('https', handler);
+    } catch {
+      this.playProtocolInstalled = false;
+    }
   }
 
   /**
@@ -563,6 +656,12 @@ class LauncherService {
           }
         }
         if (game.miniclipGate === undefined) patch.miniclipGate = needsMiniclipGate(buf);
+        // 旧记录没检测过外链组件依赖：首次播放时补检测并写回（新保存的游戏在保存时已写入）
+        if (game.compatHost === undefined || game.externalSwfs === undefined) {
+          const deps = detectExternalDeps(buf);
+          patch.externalSwfs = deps.externalSwfs;
+          patch.compatHost = deps.compatHost;
+        }
         if (Object.keys(patch).length) {
           const updated = this.store.updateGame(game.id, patch);
           if (updated) {
@@ -575,6 +674,12 @@ class LauncherService {
       } catch {
         // 读不到文件时沿用记录里的尺寸
       }
+    }
+
+    const compatHost = game && typeof game.compatHost === 'string' ? game.compatHost.toLowerCase() : '';
+    if (compatHost) {
+      this.compatHosts.add(compatHost);
+      await this.ensurePlayProtocol();
     }
 
     const aspect = Math.min(3, Math.max(0.45, (game.width || 800) / (game.height || 600)));
@@ -625,15 +730,21 @@ class LauncherService {
     });
     win.setMenuBarVisibility(false);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const allowedOrigin = this.localServer.urlFor('');
+    const allowedOrigins = [this.localServer.urlFor('')];
+    if (compatHost) {
+      allowedOrigins.push(`http://${compatHost}`);
+      allowedOrigins.push(`https://${compatHost}`);
+    }
     win.webContents.on('will-navigate', (event, url) => {
-      if (!url.startsWith(allowedOrigin)) event.preventDefault();
+      if (!allowedOrigins.some((origin) => url.startsWith(origin))) event.preventDefault();
     });
     win.once('ready-to-show', () => win.show());
     win.on('closed', () => this.playWindows.delete(game.id));
     this.playWindows.set(game.id, win);
 
-    const url = this.localServer.urlFor(`/play/${encodeURIComponent(game.id)}?engine=ruffle&embed=1`);
+    const playPath = `/play/${encodeURIComponent(game.id)}?engine=ruffle&embed=1`;
+    // 有外链组件依赖的游戏：用外链站点域名承载本地播放页（流量欺骗），让老游戏的域名/门控校验自然通过
+    const url = compatHost ? `http://${compatHost}${playPath}` : this.localServer.urlFor(playPath);
     win.loadURL(url).catch(() => {});
     // 操作指南内置在播放页右侧的伸缩框里，随游戏窗口一起关闭
     return Promise.resolve({ reused: false });

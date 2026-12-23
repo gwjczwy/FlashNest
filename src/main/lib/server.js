@@ -136,9 +136,6 @@ function rufflePlayHtml(game, { embed = false } = {}) {
   const stage3dTip = game.stage3d
     ? `<div id="s3d-tip">这个游戏需要本机 Flash 才能运行，请在「设置 → 启动方式」里切换</div>`
     : '';
-  const gkTip = game.miniclipGate
-    ? `<div id="gk-tip"><b>这个游戏暂时无法用内置内核离线运行</b><span>它依赖已停用的 Miniclip 在线验证组件（gatekeeper），点「开始游戏」后会黑屏或没有反应。请在「设置 → 启动方式」改用本机 Flash 浏览器或 Flash 播放器打开。</span></div>`
-    : '';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -162,8 +159,6 @@ function rufflePlayHtml(game, { embed = false } = {}) {
   @keyframes spin{to{transform:rotate(360deg)}}
   #s3d-tip{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:30;max-width:86vw;padding:9px 16px;border-radius:999px;background:rgba(17,26,22,.92);border:1px solid rgba(255,255,255,.14);color:#e9f2ec;font-size:12.5px;line-height:1.5;text-align:center;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.35);transition:opacity .6s}
   #s3d-tip.hide{opacity:0}
-  #gk-tip{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;max-width:min(430px,86vw);padding:15px 20px;border-radius:14px;background:rgba(17,26,22,.94);border:1px solid rgba(240,184,75,.5);color:#f2f7f3;font-size:13px;line-height:1.75;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:6px;pointer-events:none}
-  #gk-tip b{font-size:14.5px;color:#ffd98a}
   .err{max-width:480px;text-align:center;line-height:1.8;color:#ffd9d9;padding:24px}
 </style>
 </head>
@@ -174,7 +169,6 @@ ${topbar}
   <div id="loading"><div class="spinner"></div><span>正在加载游戏…</span></div>
 </main>
 ${stage3dTip}
-${gkTip}
 ${guideDrawerAssets(game)}
 <script src="/ruffle/ruffle.js"></script>
 <script>
@@ -475,6 +469,7 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
           'Content-Type': 'application/x-shockwave-flash',
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'no-cache',
+          'Access-Control-Allow-Origin': '*',
           'Content-Disposition': `inline; filename="${reqFile}"`,
         };
         const range = req.headers.range;

@@ -10,9 +10,19 @@ const { CATEGORY_WORDS } = require('./parse/html');
 const { extForResource, sha1 } = require('./h5');
 const { isNoiseSavedGame, isNoiseSwfUrl } = require('./swf-filter');
 const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
+const { detectExternalDeps } = require('./ext-deps');
 
 const MAX_SWF_SIZE = 300 * 1024 * 1024;
 const MAX_COVER_SIZE = 8 * 1024 * 1024;
+
+/** 外链组件依赖标记：给播放时启用虚拟域名 + 外链资源本地兜底（通用，所有同类游戏自动生效） */
+function compatPatchFor(payload) {
+  const info = detectExternalDeps(payload);
+  const patch = {};
+  if (info.externalSwfs.length) patch.externalSwfs = info.externalSwfs;
+  if (info.compatHost) patch.compatHost = info.compatHost;
+  return patch;
+}
 
 function makeId() {
   return 'g' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex');
@@ -106,6 +116,7 @@ class LibraryService {
       ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length }
       : {};
     const gkPatch = (needsMiniclipGate(payload) || needsMiniclipGate(buffer)) ? { miniclipGate: true } : {};
+    const extPatch = compatPatchFor(payload);
 
     const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
@@ -138,6 +149,7 @@ class LibraryService {
             height: oldHeader.height || old.height || 600,
             ...unwrapPatch,
             ...gkPatch,
+            ...extPatch,
           });
           try {
             await this.store.writeGameMeta(updated);
@@ -195,6 +207,7 @@ class LibraryService {
         guide: baseDraft.guide || null,
         ...unwrapPatch,
         ...gkPatch,
+        ...extPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: baseDraft.loaderChain || [],
@@ -404,6 +417,7 @@ class LibraryService {
     const payload = unwrapped ? unwrapped.buffer : buffer;
     const unwrapPatch = unwrapped ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length } : {};
     const gkPatch = (needsMiniclipGate(payload) || needsMiniclipGate(buffer)) ? { miniclipGate: true } : {};
+    const extPatch = compatPatchFor(payload);
     const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
     if (existing) return { game: existing, duplicate: true };
@@ -432,6 +446,7 @@ class LibraryService {
         height: header.height || 600,
         ...unwrapPatch,
         ...gkPatch,
+        ...extPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: [],
