@@ -52,8 +52,10 @@ async function waitFor(fn, { timeout = 30000, interval = 300, label = 'condition
 
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
-  // 用固定的临时目录名，设置页截图里的路径更干净；开始前清掉上次的残留
-  const dataDir = path.join(os.tmpdir(), 'FlashNestShots');
+  // 用固定的短路径，避免设置页截图里出现带用户名的家目录或带随机串的临时目录；开始前清掉上次的残留
+  const dataDir = process.platform === 'win32'
+    ? path.join(process.env.PUBLIC || os.tmpdir(), 'FlashNestShots')
+    : '/tmp/FlashNestShots';
   fs.rmSync(dataDir, { recursive: true, force: true });
   fs.mkdirSync(dataDir, { recursive: true });
   log(`临时数据目录：${dataDir}`);
