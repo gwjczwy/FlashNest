@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('flashnest', {
   revealGame: (id) => invoke('library:reveal', { id }),
 
   sniffList: () => invoke('sniff:list'),
+  sniffAdd: (item) => invoke('sniff:add', item),
   sniffClear: () => invoke('sniff:clear'),
   sniffSetContext: (context) => invoke('sniff:context', context),
   onSniffFound: (callback) => {

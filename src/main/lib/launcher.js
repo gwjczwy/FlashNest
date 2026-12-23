@@ -12,7 +12,8 @@ const { buildH5Index } = require('./h5');
 const { USER_AGENT, ONLINE_PARTITION } = require('./http');
 const { syncLoginCookies } = require('./login');
 const { extractGuide } = require('./parse/html');
-const { unwrapSwf } = require('./swf-unwrap');
+const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
+const { parseSwfHeader } = require('./swf');
 
 class LauncherService {
   constructor({ store, localServer, http }) {
@@ -546,6 +547,34 @@ class LauncherService {
       if (existing.isMinimized()) existing.restore();
       existing.focus();
       return Promise.resolve({ reused: true });
+    }
+
+    // 智能检测游戏本体真实的舞台尺寸：旧记录里的宽高可能不准，导致窗口比例不对、四周留黑边
+    if (game && game.kind !== 'h5') {
+      try {
+        const fileName = game.entryFile || game.fileName || 'game.swf';
+        const buf = await fsp.readFile(path.join(this.store.gameDir(game.id), fileName));
+        const header = parseSwfHeader(buf);
+        const patch = {};
+        if (header.valid && header.width > 0 && header.height > 0) {
+          if (Math.abs(header.width - (Number(game.width) || 0)) > 2 || Math.abs(header.height - (Number(game.height) || 0)) > 2) {
+            patch.width = header.width;
+            patch.height = header.height;
+          }
+        }
+        if (game.miniclipGate === undefined) patch.miniclipGate = needsMiniclipGate(buf);
+        if (Object.keys(patch).length) {
+          const updated = this.store.updateGame(game.id, patch);
+          if (updated) {
+            this.store.writeGameMeta(updated).catch(() => {});
+            game = updated;
+          } else {
+            game = Object.assign({}, game, patch);
+          }
+        }
+      } catch {
+        // 读不到文件时沿用记录里的尺寸
+      }
     }
 
     const aspect = Math.min(3, Math.max(0.45, (game.width || 800) / (game.height || 600)));

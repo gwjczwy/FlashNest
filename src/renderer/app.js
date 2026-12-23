@@ -347,6 +347,7 @@
 
   function enterOnline() {
     renderOnlineDynamic();
+    syncSniffList();
     if (state.pendingOnlineUrl) {
       const target = state.pendingOnlineUrl;
       state.pendingOnlineUrl = null;
@@ -503,6 +504,71 @@
   // ---------------------------------------------------------------------------
   // 解析流程
   // ---------------------------------------------------------------------------
+
+  // 右上角按钮：嗅探当前页面并下载游戏本体到本地（不自动打开游戏窗口）
+  async function sniffAndDownloadCurrentPage(btn) {
+    if (state.parsing) return;
+    const url = state.onlineCurrentUrl || ($('#wb-address') && $('#wb-address').value) || '';
+    if (!/^https?:\/\//i.test(url)) {
+      showToast('先打开一个游戏页面，再点「嗅探并下载」', 'info');
+      return;
+    }
+    state.parsing = true;
+    const restore = btn ? setButtonBusy(btn, '正在嗅探下载…') : null;
+    if (btn) btn.disabled = true;
+    try {
+      await syncSniffList();
+      let parsed = null;
+      try { parsed = await api.parseUrl(url); } catch { parsed = null; }
+      if (parsed && parsed.ok && parsed.draft) {
+        const draft = parsed.draft;
+        if (api.sniffAdd) {
+          const swf = draft.swfUrl || (draft.source && draft.source.swfUrl) || '';
+          if (/\.swf(?:$|[?#])/i.test(swf)) {
+            await api.sniffAdd({ url: swf, title: draft.title || '', pageUrl: (draft.source && draft.source.pageUrl) || url, size: Number(draft.size) || 0 }).catch(() => {});
+          }
+        }
+        const saved = await api.saveDraft({ token: draft.token, draft });
+        if (saved && saved.ok) {
+          await refreshState();
+          await syncSniffList();
+          showToast((saved.duplicate ? '已在本地库里：' : '已嗅探并下载：') + saved.game.title, saved.duplicate ? 'info' : 'success');
+          return;
+        }
+        if (draft.kind === 'h5') {
+          showToast((saved && saved.error && saved.error.message) || '下载失败，请稍后再试', 'error');
+          return;
+        }
+      }
+      // 其他小游戏站解析器没命中时，用当前页面嗅探到的 SWF 逐个尝试保存
+      const pageItems = state.sniffItems.filter((it) => it && it.url && (!it.pageUrl || it.pageUrl === url || it.pageUrl === state.onlineCurrentUrl));
+      const candidates = pageItems.length ? pageItems : state.sniffItems;
+      let lastErr = '';
+      for (const item of candidates.slice(0, 6)) {
+        const res = await api.saveSniffed({
+          swfUrl: item.url,
+          pageUrl: item.pageUrl || url,
+          title: item.title || '',
+          category: '其他',
+          coverUrl: '',
+        });
+        if (res && res.ok) {
+          await refreshState();
+          await syncSniffList();
+          showToast((res.duplicate ? '已在本地库里：' : '已嗅探并下载：') + res.game.title, res.duplicate ? 'info' : 'success');
+          return;
+        }
+        lastErr = (res && res.error && res.error.message) || '';
+      }
+      showToast(lastErr || '这个页面没有嗅探到可下载的单机游戏', 'error');
+    } catch (error) {
+      showToast('嗅探下载失败：' + (error && error.message ? error.message : '未知错误'), 'error');
+    } finally {
+      state.parsing = false;
+      if (restore) restore();
+      if (btn) btn.disabled = false;
+    }
+  }
 
   async function parseUrlWithFeedback(rawUrl, btn) {
     if (state.parsing) return;
@@ -669,19 +735,26 @@
   function isJunkSavedGame(g) {
     if (!g) return true;
     const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
-    if (urls.some((u) => u && /(?:^|\/)jss\/|(?:^|\/)(?:objtest|detect|flashcheck|checkflash)\w*\.swf$/i.test(String(u)))) return true;
+    if (urls.some((u) => u && /(?:^|\/)jss\/|(?:^|\/)(?:objtest|detect|flashcheck|checkflash|cell)\w*\.swf$/i.test(String(u)))) return true;
     const size = Number(g.size) || 0;
-    return size > 0 && size < 900;
+    if (size > 0 && size < 900) return true;
+    // 550x12 之类的极小画幅 SWF 是 4399 页面辅助文件，不是游戏本体
+    const w = Number(g.width) || 0;
+    const h = Number(g.height) || 0;
+    if (w > 0 && w < 60) return true;
+    if (h > 0 && h < 60) return true;
+    return false;
   }
 
   async function playGame(id, options) {
     const target = Array.isArray(state.games) ? state.games.find((g) => g.id === id) : null;
     const sourcePage = target && target.source && (target.source.pageUrl || target.source.truePage);
-    if (target && target.kind !== 'h5' && isJunkSavedGame(target) && /^https?:\/\//i.test(sourcePage || '')) {
-      showToast('这个游戏之前保存的是占位文件，正在重新解析真实文件…', 'info');
+    if (target && isJunkSavedGame(target) && /^https?:\/\//i.test(sourcePage || '')) {
+      showToast('这个游戏之前保存的是页面辅助文件，正在重新解析真正的游戏…', 'info');
       try {
         const parsed = await api.parseUrl(sourcePage);
-        if (parsed && parsed.ok && parsed.draft && parsed.draft.kind !== 'h5') {
+        if (parsed && parsed.ok && parsed.draft) {
+          // 可能是修正后的 Flash，也可能是被误存成 Flash 的 H5 游戏（如《火柴人试炼地13》）
           const saved = await api.saveDraft({ token: parsed.draft.token, draft: parsed.draft });
           if (saved && saved.ok && saved.game && saved.game.id !== id) {
             await refreshState();
@@ -692,7 +765,7 @@
       } catch (error) {
         // 下面统一提示
       }
-      showToast('这个游戏之前保存的是占位文件，重新解析失败；请到在线页重新保存一次', 'error');
+      showToast('这个游戏之前保存的不是游戏本体，重新解析失败；请到在线页重新保存一次', 'error');
       return;
     }
     const res = await api.play(id, options || {});
@@ -1112,6 +1185,8 @@
     const start = $('#online-start');
     const addr = $('#wb-address');
     let loadTimer = null;
+    let guestCssKey = null;
+    let hSyncing = false;
 
     // 打开游戏页后，自动把横向可视区域对准游戏画面（操作指南等内容仍可左右拖动查看）
     const CENTER_GAME_JS = `(() => {
@@ -1175,11 +1250,14 @@
     }
 
     function syncHScroll() {
-      if (state.page !== 'online' || !state.webviewReady) {
-        hState.sw = 0;
-        renderHScrollUI();
+      if (state.page !== 'online' || !state.webviewReady || !state.onlineLoaded || document.hidden || hSyncing) {
+        if (state.page !== 'online' || !state.webviewReady) {
+          hState.sw = 0;
+          renderHScrollUI();
+        }
         return;
       }
+      hSyncing = true;
       wv.executeJavaScript('({x: Math.round(window.scrollX || 0), vw: window.innerWidth, sw: Math.max(document.documentElement ? document.documentElement.scrollWidth : 0, document.body ? document.body.scrollWidth : 0)})')
         .then((info) => {
           if (!info || !info.vw) return;
@@ -1188,7 +1266,8 @@
           hState.sw = Number(info.sw) || 0;
           renderHScrollUI();
         })
-        .catch(() => { /* 页面跳转中忽略 */ });
+        .catch(() => { /* 页面跳转中忽略 */ })
+        .finally(() => { hSyncing = false; });
     }
 
     function syncHScrollSoon(delay) {
@@ -1268,7 +1347,15 @@
         body { overflow-x: visible !important; }
         html::-webkit-scrollbar:horizontal { height: 0 !important; display: none !important; }
       `;
-      try { wv.insertCSS(css).catch(() => {}); } catch { /* ignore */ }
+      // 每次导航先移除上次注入的样式，避免在页面之间来回切换时样式累积拖慢渲染
+      if (guestCssKey) {
+        const oldKey = guestCssKey;
+        guestCssKey = null;
+        try { wv.removeInsertedCSS(oldKey).catch(() => {}); } catch { /* ignore */ }
+      }
+      try {
+        wv.insertCSS(css).then((key) => { guestCssKey = key; }).catch(() => {});
+      } catch { /* ignore */ }
       // 清除旧版本可能按窗口宽度缩小后留在站点上的缩放，始终恢复 100%
       try { wv.setZoomFactor(1); } catch { /* ignore */ }
     }
@@ -1304,51 +1391,59 @@
       }) || null;
     }
 
+    function recordParsedSniff(draft, pageUrl) {
+      if (!draft || !api || !api.sniffAdd) return;
+      const swf = draft.swfUrl || (draft.source && draft.source.swfUrl) || '';
+      if (!/\.swf(?:$|[?#])/i.test(swf)) return;
+      api.sniffAdd({
+        url: swf,
+        title: draft.title || '',
+        pageUrl: (draft.source && (draft.source.pageUrl || draft.source.playPageUrl)) || pageUrl || '',
+        size: Number(draft.size) || 0,
+      }).catch(() => {});
+    }
+
     async function openOnlineFlashGame(key, url) {
       if (!key || autoFlashBusy) return;
       autoFlashBusy = true;
       try {
-        let game = findSavedGameByPageKey(key);
-        if (!game) {
-          showToast('检测到 Flash 游戏，正在保存并用内置内核打开…', 'info');
-          const parsed = await api.parseUrl(url);
-          if (!parsed || !parsed.ok) {
-            const err = parsed && parsed.error;
-            if (err && (err.code === 'NETWORK' || err.code === 'TIMEOUT')) {
-              showToast('在线页无法直接运行 Flash 游戏，自动保存失败：' + (err.message || '网络问题'), 'error');
-            } else if (err && err.code === 'H5_LOGIN_REQUIRED') {
-              showToast('这个游戏需要先登录 4399，请登录后再试', 'error');
-            }
-            return;
+        // 已经保存过就什么都不做：进入页面只负责自动收录，不自动打开独立游戏窗口
+        if (findSavedGameByPageKey(key)) return;
+        showToast('检测到单机游戏，正在自动保存到本地…', 'info');
+        const parsed = await api.parseUrl(url);
+        if (!parsed || !parsed.ok) {
+          const err = parsed && parsed.error;
+          if (err && (err.code === 'NETWORK' || err.code === 'TIMEOUT')) {
+            showToast('自动保存失败：' + (err.message || '网络问题'), 'error');
+          } else if (err && err.code === 'H5_LOGIN_REQUIRED') {
+            showToast('这个游戏需要先登录 4399，登录后会自动保存', 'error');
           }
-          const draft = parsed.draft;
-          if (!draft) return;
-          if (draft.kind === 'h5') {
-            // H5 / Unity 游戏浏览器本身能运行，留在在线页直接玩即可
-            return;
-          }
-          const saved = await api.saveDraft({ token: draft.token, draft });
-          if (!saved || !saved.ok) {
-            showToast((saved && saved.error && saved.error.message) || 'Flash 游戏保存失败，请再试一次', 'error');
-            return;
-          }
-          game = saved.game;
-          await refreshState();
-          showToast((saved.duplicate ? '已保存到本地：' : '已自动保存到本地：') + game.title + '，正在打开', 'success');
+          return;
         }
-        await playGame(game.id, { engine: 'compatible' });
+        const draft = parsed.draft;
+        if (!draft) return;
+        recordParsedSniff(draft, url);
+        // Flash 与 H5/HTML5 都自动保存游戏本体到本地，但不自动弹游戏窗口（避免卡顿）
+        const saved = await api.saveDraft({ token: draft.token, draft });
+        if (!saved || !saved.ok) {
+          showToast((saved && saved.error && saved.error.message) || '自动保存失败，可稍后手动保存', 'error');
+          return;
+        }
+        await refreshState();
+        showToast((saved.duplicate ? '已保存过：' : '已自动保存到本地：') + saved.game.title + '（到「本地游戏」里点开始游戏）', 'success');
       } catch (error) {
-        showToast('在线页 Flash 游戏启动失败：' + (error && error.message ? error.message : '未知错误'), 'error');
+        showToast('自动保存失败：' + (error && error.message ? error.message : '未知错误'), 'error');
       } finally {
         autoFlashBusy = false;
       }
     }
 
     function maybeAutoOpenOnlineFlash(rawUrl) {
+      if (state.page !== 'online') return;
       const url = String(rawUrl || '');
       const key = onlineGameKey(url);
       if (!key) {
-        // 回到首页 / 分类页 / 搜索页后复位，下次再点进同一个游戏仍会自动打开
+        // 回到首页 / 分类页 / 搜索页后复位，下次再点进同一个游戏仍会自动保存
         handledAutoFlashKey = '';
         return;
       }
@@ -1417,6 +1512,7 @@
       sync();
       prepareGuest();
       syncHScrollSoon(380);
+      setTimeout(syncSniffList, 600);
     });
 
     wv.addEventListener('did-start-loading', () => {
@@ -1435,7 +1531,14 @@
       sync();
       if (centerPending) scheduleCenter();
       syncHScrollSoon(240);
-      if (state.page === 'online') maybeAutoOpenOnlineFlash(state.onlineCurrentUrl);
+      if (state.page === 'online') syncSniffList();
+    });
+
+    wv.addEventListener('did-finish-load', () => {
+      if (state.page !== 'online') return;
+      sync();
+      syncSniffList();
+      maybeAutoOpenOnlineFlash(state.onlineCurrentUrl);
     });
 
     wv.addEventListener('did-navigate', (event) => {
@@ -1567,10 +1670,14 @@
       syncHScrollSoon(120);
     });
 
-    // 页面内滚动（触控板横滑、滚轮）后同步滑块位置
+    // 页面内滚动（触控板横滑、滚轮）后同步滑块位置；放慢频率避免在重页面上反复执行脚本造成卡顿
     setInterval(() => {
-      if (state.page === 'online' && state.webviewReady && !document.hidden) syncHScroll();
-    }, 450);
+      if (state.page === 'online' && state.webviewReady && state.onlineLoaded && !document.hidden) syncHScroll();
+    }, 850);
+    // 嗅探结果定时从主进程同步一次，避免页面内跳转或渲染层重载时漏掉嗅探事件、列表不刷新
+    setInterval(() => {
+      if (state.page === 'online' && state.webviewReady && !document.hidden) syncSniffList();
+    }, 1500);
   }
 
   function navigateWebview(rawUrl) {
@@ -1671,6 +1778,34 @@
     if (clear) clear.style.visibility = state.sniffItems.length ? 'visible' : 'hidden';
     if (!list) return;
     list.innerHTML = state.sniffItems.length ? state.sniffItems.map(sniffItemHtml).join('') : sniffEmptyHtml();
+  }
+
+  let sniffSyncBusy = false;
+  async function syncSniffList() {
+    if (sniffSyncBusy || !api || !api.sniffList) return;
+    sniffSyncBusy = true;
+    try {
+      const res = await api.sniffList();
+      if (!res || !res.ok || !Array.isArray(res.items)) return;
+      const items = res.items.slice(0, 60);
+      const sig = (arr) => arr.map((x) => x.id).join(',');
+      if (sig(items) === sig(state.sniffItems)) return;
+      const grew = items.length > state.sniffItems.length;
+      state.sniffItems = items;
+      renderSniffList();
+      const panel = $('#sniff-panel');
+      if (grew && panel && panel.classList.contains('collapsed')) {
+        panel.classList.remove('attention');
+        void panel.offsetWidth;
+        panel.classList.add('attention');
+        clearTimeout(sniffPulseTimer);
+        sniffPulseTimer = setTimeout(() => panel.classList.remove('attention'), 1900);
+      }
+    } catch {
+      // 忽略：页面切换中
+    } finally {
+      sniffSyncBusy = false;
+    }
   }
 
   async function saveSniffedItem(id) {
@@ -2005,15 +2140,9 @@
       handleLocalAction(btn.dataset.action, btn.dataset.id, btn);
     });
 
-    // 在线页静态按钮
+    // 在线页静态按钮：嗅探并下载当前页面游戏（直接保存，不弹解析选择框）
     $('#btn-parse-current').addEventListener('click', async () => {
-      const btn = $('#btn-parse-current');
-      const url = state.onlineCurrentUrl || ($('#wb-address') && $('#wb-address').value) || '';
-      if (!/^https?:\/\//i.test(url)) {
-        showToast('先打开一个游戏页面，再点「解析当前页」', 'info');
-        return;
-      }
-      await parseUrlWithFeedback(url, btn);
+      await sniffAndDownloadCurrentPage($('#btn-parse-current'));
     });
     bindSniffEvents();
 
@@ -2104,6 +2233,7 @@
         return;
       }
       applyState(res);
+      syncSniffList();
       const initial = ['home', 'local', 'online', 'settings'].includes(state.prefs.lastPage) ? state.prefs.lastPage : 'home';
       go(initial, { skipSave: true });
     } catch (error) {

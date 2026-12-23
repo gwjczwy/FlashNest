@@ -82,9 +82,14 @@ function fitScript(aspect) {
   return `(function(){var a=${Number(aspect) || 4 / 3};function fit(){var vw=window.innerWidth,vh=window.innerHeight;var w=vw,h=vw/a;if(h>vh){h=vh;w=vh*a;}var s=document.getElementById('stage');if(s){s.style.width=Math.round(w)+'px';s.style.height=Math.round(h)+'px';}}window.addEventListener('resize',fit);fit();})();`;
 }
 
+function gameSwfUrl(game) {
+  const file = game.entryFile || game.fileName || 'game.swf';
+  return `/games/${encodeURIComponent(game.id)}/${encodeURIComponent(file)}`;
+}
+
 function flashPlayHtml(game, { embed = false } = {}) {
   const aspect = (game.width || 800) / (game.height || 600);
-  const swf = `/games/${encodeURIComponent(game.id)}/game.swf`;
+  const swf = gameSwfUrl(game);
   const header = embed ? '' : `<header><div class="brand"><span class="dot"></span>${escapeHtml(game.title)}</div><div class="meta">FlashNest · 本机 Flash 播放</div></header>`;
   return `<!doctype html>
 <html lang="zh-CN">
@@ -124,18 +129,22 @@ ${guideDrawerAssets(game)}
 }
 
 function rufflePlayHtml(game, { embed = false } = {}) {
-  const swf = `/games/${encodeURIComponent(game.id)}/game.swf`;
+  const swf = gameSwfUrl(game);
   const topbar = embed
     ? ''
     : `<header><div class="brand"><span class="dot"></span>${escapeHtml(game.title)}</div><div class="meta">离线兼容预览 · Ruffle 内核</div></header>`;
   const stage3dTip = game.stage3d
     ? `<div id="s3d-tip">这个游戏需要本机 Flash 才能运行，请在「设置 → 启动方式」里切换</div>`
     : '';
+  const gkTip = game.miniclipGate
+    ? `<div id="gk-tip"><b>这个游戏暂时无法用内置内核离线运行</b><span>它依赖已停用的 Miniclip 在线验证组件（gatekeeper），点「开始游戏」后会黑屏或没有反应。请在「设置 → 启动方式」改用本机 Flash 浏览器或 Flash 播放器打开。</span></div>`
+    : '';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/games/${encodeURIComponent(game.id)}/">
 <title>${escapeHtml(game.title)} · FlashNest 兼容预览</title>
 <style>
   html,body{margin:0;height:100%;background:#0b100e;color:#e9f2ec;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;overflow:hidden}
@@ -153,6 +162,8 @@ function rufflePlayHtml(game, { embed = false } = {}) {
   @keyframes spin{to{transform:rotate(360deg)}}
   #s3d-tip{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:30;max-width:86vw;padding:9px 16px;border-radius:999px;background:rgba(17,26,22,.92);border:1px solid rgba(255,255,255,.14);color:#e9f2ec;font-size:12.5px;line-height:1.5;text-align:center;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.35);transition:opacity .6s}
   #s3d-tip.hide{opacity:0}
+  #gk-tip{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;max-width:min(430px,86vw);padding:15px 20px;border-radius:14px;background:rgba(17,26,22,.94);border:1px solid rgba(240,184,75,.5);color:#f2f7f3;font-size:13px;line-height:1.75;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:6px;pointer-events:none}
+  #gk-tip b{font-size:14.5px;color:#ffd98a}
   .err{max-width:480px;text-align:center;line-height:1.8;color:#ffd9d9;padding:24px}
 </style>
 </head>
@@ -163,6 +174,7 @@ ${topbar}
   <div id="loading"><div class="spinner"></div><span>正在加载游戏…</span></div>
 </main>
 ${stage3dTip}
+${gkTip}
 ${guideDrawerAssets(game)}
 <script src="/ruffle/ruffle.js"></script>
 <script>
@@ -173,6 +185,7 @@ window.RufflePlayer.config = Object.assign({
   splashScreen: false,
   letterbox: "on",
   scale: "showAll",
+  forceScale: true,
   quality: "high",
   allowScriptAccess: true,
   openUrlMode: "confirm",
@@ -440,14 +453,17 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
         return;
       }
 
-      m = /^\/games\/([a-z0-9_\-]+)\/game\.swf$/i.exec(pathname);
+      m = /^\/games\/([a-z0-9_\-]+)\/([A-Za-z0-9_.\-]+\.swf)$/i.exec(pathname);
       if (m) {
         const game = store.getGame(m[1]);
         if (!game) {
           send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
           return;
         }
-        const filePath = path.join(store.gameDir(game.id), game.fileName || 'game.swf');
+        const reqFile = m[2];
+        const filePath = reqFile === 'game.swf'
+          ? path.join(store.gameDir(game.id), game.fileName || 'game.swf')
+          : path.join(store.gameDir(game.id), reqFile);
         let stat;
         try {
           stat = fs.statSync(filePath);
@@ -459,7 +475,7 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
           'Content-Type': 'application/x-shockwave-flash',
           'Accept-Ranges': 'bytes',
           'Cache-Control': 'no-cache',
-          'Content-Disposition': 'inline; filename="game.swf"',
+          'Content-Disposition': `inline; filename="${reqFile}"`,
         };
         const range = req.headers.range;
         if (range) {
@@ -613,13 +629,22 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
     get port() {
       return port;
     },
-    start() {
+    start(preferredPort) {
       return new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', () => {
-          port = server.address().port;
-          resolve(port);
-        });
+        const tryListen = (p) => {
+          const onError = (err) => {
+            // 预先选好的端口如果恰好被占用，就退回随机端口，不影响启动
+            if (p && err && err.code === 'EADDRINUSE') { server.removeListener('error', onError); tryListen(0); return; }
+            reject(err);
+          };
+          server.once('error', onError);
+          server.listen(p, '127.0.0.1', () => {
+            server.removeListener('error', onError);
+            port = server.address().port;
+            resolve(port);
+          });
+        };
+        tryListen(preferredPort || 0);
       });
     },
     stop() {

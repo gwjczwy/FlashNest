@@ -8,8 +8,8 @@ const { AppError } = require('./errors');
 const { isSwfBuffer, parseSwfHeader } = require('./swf');
 const { CATEGORY_WORDS } = require('./parse/html');
 const { extForResource, sha1 } = require('./h5');
-const { isNoiseSavedGame } = require('./swf-filter');
-const { unwrapSwf } = require('./swf-unwrap');
+const { isNoiseSavedGame, isNoiseSwfUrl } = require('./swf-filter');
+const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
 
 const MAX_SWF_SIZE = 300 * 1024 * 1024;
 const MAX_COVER_SIZE = 8 * 1024 * 1024;
@@ -105,6 +105,7 @@ class LibraryService {
     const unwrapPatch = unwrapped
       ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length }
       : {};
+    const gkPatch = (needsMiniclipGate(payload) || needsMiniclipGate(buffer)) ? { miniclipGate: true } : {};
 
     const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
@@ -136,6 +137,7 @@ class LibraryService {
             width: oldHeader.width || old.width || 800,
             height: oldHeader.height || old.height || 600,
             ...unwrapPatch,
+            ...gkPatch,
           });
           try {
             await this.store.writeGameMeta(updated);
@@ -192,6 +194,7 @@ class LibraryService {
         height: header.height || baseDraft.height || 600,
         guide: baseDraft.guide || null,
         ...unwrapPatch,
+        ...gkPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: baseDraft.loaderChain || [],
@@ -225,10 +228,15 @@ class LibraryService {
     if (!draft || !/^https?:\/\//i.test(draft.entryUrl || '')) {
       throw new AppError('INVALID_URL', '缺少 H5 游戏入口地址，请重新解析');
     }
-    // 同一个游戏页面保存过就直接返回，不再重复抓取
+    // 同一个游戏页面保存过就直接返回，不再重复抓取；
+    // 如果以前被嗅探误存成了占位/辅助 SWF（如 cell.swf），忽略它，按 H5 正常保存并清掉旧坏记录。
     const pageUrl = draft.source && draft.source.pageUrl;
-    const existing = pageUrl ? this.store.findByPageUrl(pageUrl) : null;
+    const existingRaw = pageUrl
+      ? this.store.games.find((g) => g.kind === 'h5' && !isNoiseSavedGame(g) && g.source && sameGamePage(g.source.pageUrl || g.source.truePage, pageUrl))
+      : null;
+    const existing = existingRaw ? this.store.getGame(existingRaw.id) : null;
     if (existing) {
+      await this.cleanupNoiseGames(pageUrl, existing.id);
       if (token) this.parser.invalidate(token);
       return { game: existing, duplicate: true };
     }
@@ -238,7 +246,8 @@ class LibraryService {
 
     let captured;
     try {
-      captured = await this.captureH5(draft.entryUrl);
+      const referer = (draft.source && (draft.source.playPageUrl || draft.source.pageUrl || draft.source.truePage)) || '';
+      captured = await this.captureH5(draft.entryUrl, { referer });
     } catch (error) {
       if (error instanceof AppError) throw error;
       throw new AppError('H5_CAPTURE_FAILED', '抓取 H5 游戏资源时出错了：' + ((error && error.message) || '未知错误'));
@@ -344,6 +353,7 @@ class LibraryService {
       await fsp.writeFile(path.join(tmpDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
       await fsp.rename(tmpDir, dir);
       const game = this.store.addGame(meta);
+      await this.cleanupNoiseGames(pageUrl || (draft.source && draft.source.truePage), game.id);
       if (token) this.parser.invalidate(token);
       return { game, duplicate: false };
     } catch (error) {
@@ -359,6 +369,7 @@ class LibraryService {
 
   async saveSniffed(meta) {
     if (!meta || !meta.swfUrl) throw new AppError('INVALID_URL', '缺少游戏文件地址');
+    if (isNoiseSwfUrl(meta.swfUrl)) throw new AppError('NO_SWF', '这个 SWF 是页面辅助文件，不是游戏本体');
     const draft = await this.parser.fromSniffed(meta.swfUrl, meta);
     const result = await this.saveDraft({ token: draft.token, draft });
     return { ...result, draft };
@@ -392,6 +403,7 @@ class LibraryService {
     const unwrapped = unwrapSwf(buffer);
     const payload = unwrapped ? unwrapped.buffer : buffer;
     const unwrapPatch = unwrapped ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length } : {};
+    const gkPatch = (needsMiniclipGate(payload) || needsMiniclipGate(buffer)) ? { miniclipGate: true } : {};
     const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
     if (existing) return { game: existing, duplicate: true };
@@ -419,6 +431,7 @@ class LibraryService {
         width: header.width || 800,
         height: header.height || 600,
         ...unwrapPatch,
+        ...gkPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: [],

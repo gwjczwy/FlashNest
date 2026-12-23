@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const zlib = require('node:zlib');
-const { unwrapSwf, needsStage3D } = require('../src/main/lib/swf-unwrap');
+const { unwrapSwf, needsStage3D, needsMiniclipGate } = require('../src/main/lib/swf-unwrap');
 const { decompressSwf, parseSwfHeader } = require('../src/main/lib/swf');
 
 function makeSwf(version, width, height, extra = Buffer.alloc(0), signature = 'FWS') {
@@ -73,4 +73,11 @@ test('unwrapSwf 对普通游戏 SWF 和非壳数据返回 null', () => {
 test('needsStage3D 区分普通游戏与 3D 游戏', () => {
   assert.equal(needsStage3D(makeSwf(11, 640, 480, Buffer.from('plain'), 'CWS')), false);
   assert.equal(needsStage3D(makeSwf(19, 800, 500, Buffer.from('flash.display3D'), 'CWS')), true);
+});
+
+test('needsMiniclipGate 识别依赖 Miniclip 在线门控组件的游戏', () => {
+  const gated = makeSwf(8, 590, 400, Buffer.from('http://www.miniclip.com/swfcontent/components/gatekeeper_as2.swf'), 'CWS');
+  assert.equal(needsMiniclipGate(gated), true);
+  assert.equal(needsMiniclipGate(makeSwf(8, 590, 400, Buffer.from('normal-game'), 'CWS')), false);
+  assert.equal(needsMiniclipGate(Buffer.from('not a swf')), false);
 });

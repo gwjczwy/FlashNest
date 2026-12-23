@@ -88,16 +88,62 @@ const WEBVIEW_SCAN_SCRIPT = `(() => {
 })()`;
 
 let lastScanAt = 0;
+async function collectWebFrames(frame, out, depth = 0) {
+  if (!frame || depth > 4) return;
+  try {
+    if (frame.url && /^https?:/i.test(frame.url)) out.push(frame);
+  } catch {
+    /* ignore */
+  }
+  let children = [];
+  try {
+    children = frame.frames || [];
+  } catch {
+    children = [];
+  }
+  for (const child of children) await collectWebFrames(child, out, depth + 1);
+}
+
+// 扫描 webview 的主文档以及所有内嵌 iframe（4399 的游戏页把 play.swf 放在 s8.4399.com 的 iframe 里）
 async function scanWebview(contents) {
   try {
     if (!contents || contents.isDestroyed()) return;
     const now = Date.now();
     if (now - lastScanAt < 800) return;
     lastScanAt = now;
-    const info = await contents.executeJavaScript(WEBVIEW_SCAN_SCRIPT, false);
-    if (!info || !Array.isArray(info.urls) || info.urls.length === 0) return;
-    sniffer.setContext({ pageUrl: info.pageUrl || '', title: info.title || '' });
-    for (const url of info.urls) sniffer.add({ url, size: 0, contentType: '', via: 'page' });
+    const frames = [];
+    try {
+      await collectWebFrames(contents.mainFrame, frames);
+    } catch {
+      /* ignore */
+    }
+    const urls = [];
+    let context = null;
+    for (const frame of frames) {
+      let info = null;
+      try {
+        info = await frame.executeJavaScript(WEBVIEW_SCAN_SCRIPT, false);
+      } catch {
+        info = null;
+      }
+      if (!info) continue;
+      // 优先用顶层页面作为来源页/标题（与用户在地址栏看到的游戏页一致）
+      if (!context || (!context.top && info.pageUrl === contents.getURL())) context = { ...info, top: info.pageUrl === contents.getURL() };
+      if (Array.isArray(info.urls)) {
+        for (const u of info.urls) {
+          if (!urls.includes(u)) urls.push(u);
+        }
+      }
+    }
+    if (!context || urls.length === 0) return;
+    // 如果子 frame 的地址才是真正带 SWF 的游戏页，仍把上下文页设为用户所在的主页面
+    const topUrl = contents.getURL();
+    let topInfo = null;
+    try { topInfo = await contents.mainFrame.executeJavaScript(WEBVIEW_SCAN_SCRIPT, false); } catch { topInfo = null; }
+    const pageUrl = (topInfo && topInfo.pageUrl) || (context && context.pageUrl) || topUrl || '';
+    const title = (topInfo && topInfo.title) || (context && context.title) || '';
+    sniffer.setContext({ pageUrl, title });
+    for (const url of urls) sniffer.add({ url, size: 0, contentType: '', via: 'page' });
   } catch {
     // 页面还在跳转或 webview 已销毁时忽略
   }
@@ -282,6 +328,19 @@ function registerIpc() {
     return {};
   });
 
+  // 解析器定位到的真实游戏（4399 等不把 SWF 直接放进页面，网络层嗅探不到）也补进嗅探结果列表
+  wrapHandler('sniff:add', async (item) => {
+    if (!item || !/^https?:\/\//i.test(String(item.url || ''))) return { items: sniffer.items };
+    if (item.pageUrl || item.title) {
+      sniffer.setContext({
+        pageUrl: item.pageUrl || sniffer.context.pageUrl || '',
+        title: item.title || sniffer.context.title || '',
+      });
+    }
+    sniffer.add({ url: item.url, size: Number(item.size) || 0, contentType: '', via: 'parse' });
+    return { items: sniffer.items };
+  });
+
   wrapHandler('sniff:context', async (context) => {
     sniffer.setContext(context);
     return {};
@@ -395,10 +454,14 @@ if (!gotLock) {
       parser,
       trashItem: async (target) => shell.trashItem(target),
       // H5 抓取复用在线会话（用户在「在线游戏」页登录过 4399 后，保存需要登录的 H5 页游也能带上登录态）
-      captureH5: async (entryUrl) => {
+      captureH5: async (entryUrl, options = {}) => {
         sniffer.beginParse();
         try {
-          return await captureH5(entryUrl, { http, session: onlineSession });
+          return await captureH5(entryUrl, {
+            http,
+            session: onlineSession,
+            referer: options && options.referer ? options.referer : '',
+          });
         } finally {
           sniffer.endParse();
         }
@@ -431,6 +494,7 @@ if (!gotLock) {
       });
       const rescan = () => { if (sniffer && sniffer.parsingDepth === 0) scanWebview(contents); };
       contents.on('did-finish-load', rescan);
+      contents.on('did-frame-finish-load', rescan);
       contents.on('did-stop-loading', rescan);
       contents.on('did-navigate-in-page', (_e, _url, isMainFrame) => { if (isMainFrame) rescan(); });
     });

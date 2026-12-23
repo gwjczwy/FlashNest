@@ -112,4 +112,17 @@ function unwrapSwf(buffer) {
   };
 }
 
-module.exports = { unwrapSwf, needsStage3D, hasShellMarker };
+/**
+ * 识别依赖 Miniclip 在线门控组件（gatekeeper_as2.swf 等）的老游戏。
+ * 这类游戏本体只是一个加载壳，点「开始游戏」后还会去 miniclip.com 拉验证组件，
+ * 组件早已下线，内置 Ruffle 内核会停在黑屏/无反应，需要在播放页给出明确提示。
+ */
+function needsMiniclipGate(buffer) {
+  if (!isSwfBuffer(buffer)) return false;
+  const plain = decompressSwf(buffer);
+  if (!plain) return false;
+  return plain.includes(Buffer.from('gatekeeper_as2.swf', 'latin1'))
+    || plain.includes(Buffer.from('com.miniclip.gatekeeper', 'latin1'));
+}
+
+module.exports = { unwrapSwf, needsStage3D, hasShellMarker, needsMiniclipGate };

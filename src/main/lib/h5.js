@@ -403,11 +403,18 @@ async function captureH5(entryUrl, options = {}) {
     minWaitMs = 4500,
     maxWaitMs = 22000,
     onProgress = null,
+    referer = '',
   } = options;
 
   if (!http || !session) throw new AppError('INTERNAL', 'H5 捕获器缺少网络会话');
   if (!/^https?:\/\//i.test(String(entryUrl || ''))) {
     throw new AppError('INVALID_URL', 'H5 游戏入口地址不正确');
+  }
+  // 4399 的 H5 入口页会校验来源页：隐藏窗口直接打开（无 Referer）会返回「page err」错误页，
+  // 必须带上来源页 / 站点首页作为 Referer。没有传入时退回入口同源首页。
+  let entryReferer = String(referer || '').trim();
+  if (!entryReferer) {
+    try { entryReferer = new URL(entryUrl).origin + '/'; } catch { entryReferer = ''; }
   }
   // 延迟加载：纯工具函数（索引、映射、过滤规则）可以在普通 Node 环境里测试
   const { BrowserWindow } = require('electron');
@@ -498,7 +505,7 @@ async function captureH5(entryUrl, options = {}) {
     });
 
     try {
-      await wc.loadURL(entryUrl);
+      await wc.loadURL(entryUrl, entryReferer ? { httpReferrer: entryReferer } : {});
     } catch (error) {
       // 页面自身跳转时 loadURL 会以 ERR_ABORTED 结束，这种不算失败
       const msg = String((error && error.message) || error || '');
