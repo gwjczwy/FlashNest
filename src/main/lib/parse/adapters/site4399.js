@@ -52,7 +52,60 @@ async function parse(rawUrl, ctx) {
     trueUrl = server.replace(/\/+$/, '') + '/' + gamePath.replace(/^\/+/, '');
   }
 
-  const truth = await ctx.fetchText(trueUrl, { referer: playUrl });
+  // H5 / HTML5 / Unity WebGL 游戏：
+  // - transfer.html 中转的页游（PC 端会 location.replace 到 zxwyouxi.com/g/<gameId>）
+  // - 播放页标记 isHTML5=1
+  // - _strGamePath 指向 .html/.htm 页面，且页面内容里没有 SWF 引用
+  //   （老式 Flash 加载页如 game2.htm 虽然也是 .htm，但里面嵌的是 SWF，仍按 Flash 处理）
+  const isTransfer = /transfer\.html/i.test(gamePath);
+  const markedH5 = isTransfer || /isHTML5\s*=\s*1/i.test(play.html);
+  const pathNoQuery = gamePath.split('?')[0];
+  const looksH5Path = !markedH5 && /\.html?$/i.test(pathNoQuery) && !/\.swf/i.test(pathNoQuery);
+
+  let entryUrl = '';
+  let prefetched = null;
+  if (isTransfer) {
+    entryUrl = trueUrl;
+    const gm = /[?&]gameId=(\d+)/i.exec(gamePath);
+    if (gm) entryUrl = `https://www.zxwyouxi.com/g/${gm[1]}`;
+  } else if (markedH5) {
+    entryUrl = trueUrl;
+  } else if (looksH5Path) {
+    prefetched = await ctx.fetchText(trueUrl, { referer: playUrl });
+    const html = prefetched.html || '';
+    const hasSwf = /\.swf(?:["'?\s)<>]|$)/i.test(html)
+      || extractSwfCandidates(html, prefetched.finalUrl || trueUrl).length > 0;
+    if (!hasSwf) entryUrl = prefetched.finalUrl || trueUrl;
+  }
+
+  if (entryUrl) {
+    const dims = extractDimensions(play.html);
+    const title = extractTitle(play.html) || extractTitle(origin.html);
+    const cover = extractCover(play.html, playUrl) || extractCover(origin.html, originUrl);
+    const category = extractCategory(play.html) !== '其他' ? extractCategory(play.html) : extractCategory(origin.html);
+    return {
+      kind: 'h5',
+      title,
+      category,
+      coverUrl: cover || '',
+      width: dims.width || 0,
+      height: dims.height || 0,
+      entryUrl,
+      truePage: entryUrl,
+      swfCandidates: [],
+      source: {
+        site: SITE.key,
+        siteName: SITE.name,
+        pageUrl: originUrl,
+        playPageUrl: playUrl,
+        truePage: entryUrl,
+        entryUrl,
+      },
+      adapter: SITE.key,
+    };
+  }
+
+  const truth = prefetched || (await ctx.fetchText(trueUrl, { referer: playUrl }));
   const swfCandidates = extractSwfCandidates(truth.html, truth.finalUrl || trueUrl);
   if (swfCandidates.length === 0) return null;
 

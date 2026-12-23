@@ -153,9 +153,12 @@ class ParseService {
       if (lastError instanceof AppError && lastError.code === 'NETWORK') throw lastError;
       throw new AppError(
         'UNSUPPORTED_PAGE',
-        '这个页面里没有找到可直接保存的 Flash 游戏。它可能是 HTML5 新游戏、游戏专题页或需要登录后才能进入的页面。可以点进具体游戏页再试一次。',
+        '这个页面里没有找到可保存的游戏资源（Flash SWF、H5 / Unity Web 入口都看了）。它可能是游戏专题页、需要登录的页游，或游戏入口藏在更深的页面里，可以点进具体游戏页再试一次。',
       );
     }
+
+    // H5 / HTML5 / Unity WebGL：保存时再抓取页面资源，这里只登记入口
+    if (chosen.kind === 'h5') return this.putH5Draft(chosen, url);
 
     const referer = chosen.truePage || chosen.source.playPageUrl || url;
     try {
@@ -223,6 +226,35 @@ class ParseService {
       },
       adapter: 'rendered',
     };
+  }
+
+  /** H5 / HTML5 游戏草稿：保存时由 H5 捕获器下载页面资源，本地弹窗只展示入口信息。 */
+  putH5Draft(chosen, url) {
+    const entryUrl = chosen.entryUrl;
+    if (!entryUrl || !/^https?:\/\//i.test(entryUrl)) {
+      throw new AppError('H5_CAPTURE_FAILED', '没有找到这个 H5 游戏的入口地址');
+    }
+    const publicDraft = {
+      kind: 'h5',
+      title: cleanSiteTitle(chosen.title || '') || '未命名 H5 游戏',
+      category: chosen.category && chosen.category !== '其他' ? chosen.category : '其他',
+      coverUrl: chosen.coverUrl || '',
+      width: Number(chosen.width) || 0,
+      height: Number(chosen.height) || 0,
+      size: 0,
+      entryUrl,
+      source: {
+        site: (chosen.source && chosen.source.site) || 'generic',
+        siteName: (chosen.source && chosen.source.siteName) || siteLabelFromUrl(entryUrl),
+        pageUrl: url,
+        playPageUrl: (chosen.source && chosen.source.playPageUrl) || url,
+        truePage: entryUrl,
+        entryUrl,
+        adapter: chosen.adapter || 'generic',
+      },
+      loaderChain: [],
+    };
+    return this.putCache({ draft: publicDraft, resolved: null, createdAt: Date.now() });
   }
 
   async resolveDraft(draft) {

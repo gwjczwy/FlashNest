@@ -524,8 +524,14 @@
       kicker = '链接有误';
       tips = '正确的游戏页链接一般以 https:// 开头，例如 https://www.4399.com/flash/17826.htm 。';
     } else if (code === 'UNSUPPORTED_PAGE' || code === 'NO_SWF') {
-      title = '没有在这个页面找到 Flash 游戏';
-      tips = '可能是 HTML5 新游戏、游戏专题页，或者需要登录后才能看到游戏。先点进具体游戏页再解析；也可以直接在在线页面里浏览，加载到的 .swf 会被自动嗅探。';
+      title = '没有在这个页面找到可保存的游戏';
+      tips = '可能是游戏专题页、需要登录后才能进入的页面，或者 HTML5 / Unity 入口藏在更深的页面里。先点进具体游戏页再解析；也可以直接在在线页面里浏览，加载到的 .swf 会被自动嗅探，4399 的 H5 / Unity 网页游戏会走 H5 保存流程。';
+    } else if (code === 'H5_LOGIN_REQUIRED') {
+      title = '这个 H5 游戏需要先登录';
+      tips = '请到「在线游戏」页打开 4399 并登录一次（登录态会记住），然后回来重新解析、保存即可。';
+    } else if (code === 'H5_CAPTURE_FAILED') {
+      title = 'H5 游戏资源没有抓取成功';
+      tips = '可能是页面加载太慢或被站点限制；稍后重试一次。也可以先在「在线游戏」页打开这个游戏页面确认能正常显示，再回来保存。';
     } else if (code === 'NETWORK' || code === 'TIMEOUT' || code === 'HTTP_ERROR') {
       title = '页面没有打开';
       kicker = '网络问题';
@@ -555,15 +561,23 @@
   async function openParseModal(draft) {
     if (!draft) return;
     state.modalDraft = draft;
+    const isH5 = draft.kind === 'h5';
     const cover = await resolvePreviewCover(draft.coverUrl, draft.title, draft.category);
     state.modalCover = cover;
     const siteName = (draft.source && draft.source.siteName) || '小游戏网站';
     const pageUrl = (draft.source && draft.source.pageUrl) || draft.swfUrl || '';
     const chain = Array.isArray(draft.loaderChain) ? draft.loaderChain : [];
+    const sourceRow = isH5
+      ? `<div class="parse-source-row"><span>游戏入口</span><code title="${escapeHtml(draft.entryUrl || '')}">${escapeHtml(draft.entryUrl || '')}</code></div>`
+      : `<div class="parse-source-row"><span>游戏文件</span><code title="${escapeHtml(draft.swfUrl || '')}">${escapeHtml(draft.swfUrl || '')}</code></div>
+          ${chain.length > 1 ? `<div class="parse-source-row"><span>加载器</span><code title="${escapeHtml(chain.join(' → '))}">已自动穿过 ${chain.length} 层加载器，定位到真正的游戏文件</code></div>` : ''}`;
+    const note = isH5
+      ? '保存时会把网页游戏的页面、脚本、图片和音频抓取到本地（大约 10–30 秒）；之后不依赖原站点，离线也能启动。需要登录的 H5 页游请先在「在线游戏」页登录 4399。'
+      : '保存时会把 SWF 和封面复制到本地，之后不依赖原站点，也不需要每次重新加载。';
     openModal(`
       <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
       <div class="modal-body">
-        <span class="modal-kicker">${icon('sparkles', 12)} 解析成功 · 可以保存</span>
+        <span class="modal-kicker">${icon('sparkles', 12)} 解析成功 · 可以保存${isH5 ? ' · H5 网页游戏' : ''}</span>
         <div class="parse-top">
           <div class="parse-cover" style="background-image:url('${escapeHtml(cssUrl(cover))}')"></div>
           <div class="parse-info">
@@ -571,17 +585,17 @@
             <div class="parse-tags">
               <span class="tag-pill green">${icon('checkCircle', 12)} ${escapeHtml(siteName)}</span>
               <span class="tag-pill">${escapeHtml(draft.category || '其他')}</span>
-              <span class="tag-pill">${escapeHtml(formatBytes(draft.size))}</span>
-              <span class="tag-pill">${Number(draft.width) || 800} × ${Number(draft.height) || 600}</span>
+              ${isH5
+                ? `<span class="tag-pill">${icon('globe', 12)} H5 / Unity Web</span><span class="tag-pill">保存时抓取资源</span>`
+                : `<span class="tag-pill">${escapeHtml(formatBytes(draft.size))}</span><span class="tag-pill">${Number(draft.width) || 800} × ${Number(draft.height) || 600}</span>`}
             </div>
           </div>
         </div>
         <div class="parse-source">
           <div class="parse-source-row"><span>来源页面</span><code title="${escapeHtml(pageUrl)}">${escapeHtml(pageUrl)}</code></div>
-          <div class="parse-source-row"><span>游戏文件</span><code title="${escapeHtml(draft.swfUrl || '')}">${escapeHtml(draft.swfUrl || '')}</code></div>
-          ${chain.length > 1 ? `<div class="parse-source-row"><span>加载器</span><code title="${escapeHtml(chain.join(' → '))}">已自动穿过 ${chain.length} 层加载器，定位到真正的游戏文件</code></div>` : ''}
+          ${sourceRow}
         </div>
-        <div class="parse-note">${icon('shield', 14)}<span>保存时会把 SWF 和封面复制到本地，之后不依赖原站点，也不需要每次重新加载。</span></div>
+        <div class="parse-note">${icon('shield', 14)}<span>${escapeHtml(note)}</span></div>
         <div class="modal-actions">
           <button class="btn btn-ghost" data-close type="button">取消</button>
           <span class="spacer"></span>
@@ -602,7 +616,10 @@
     if (!draft || state.modalLocked) return;
     state.modalLocked = true;
     const allButtons = $$('#modal-root .modal-actions .btn');
-    const restore = setButtonBusy(triggerBtn, playAfter ? '保存并启动…' : '正在保存…');
+    const isH5 = draft.kind === 'h5';
+    const restore = setButtonBusy(triggerBtn, isH5
+      ? (playAfter ? '正在抓取资源并启动…' : '正在抓取 H5 资源…')
+      : (playAfter ? '保存并启动…' : '正在保存…'));
     allButtons.forEach((b) => { if (b !== triggerBtn) b.disabled = true; });
     try {
       const res = await api.saveDraft({ token: draft.token, draft });
@@ -642,6 +659,7 @@
       // 同步一次统计数字（播放次数、最近启动）
       api.getState().then((fresh) => { if (fresh && fresh.ok) applyState(fresh); }).catch(() => {});
       if (res.engine === 'compatible') showToast('已用内置兼容内核打开游戏', 'info');
+      else if (res.engine === 'h5') showToast('已打开 H5 小游戏', 'success');
       else if (res.engine === 'player') showToast('已用本机 Flash 播放器启动游戏', 'success');
       else if (res.engine === 'browser') showToast('已用支持 Flash 的浏览器打开本地游戏', 'success');
       return;
@@ -851,6 +869,7 @@
         <img class="card-icon" src="${escapeHtml(cover)}" alt="" draggable="false">
         <span class="card-play-overlay">${icon('play', 20)}</span>
         <span class="card-cat">${escapeHtml(game.category || '其他')}</span>
+        ${game.kind === 'h5' ? '<span class="card-kind">H5</span>' : ''}
         ${missing ? '<span class="missing-badge">文件缺失</span>' : `<button class="fav-btn ${game.favorite ? 'active' : ''}" data-action="fav" data-id="${escapeHtml(game.id)}" type="button" title="${game.favorite ? '取消收藏' : '收藏'}">${icon('heart', 15)}</button>`}
       </div>
       <div class="card-body">

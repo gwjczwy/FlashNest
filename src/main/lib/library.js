@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { AppError } = require('./errors');
 const { isSwfBuffer, parseSwfHeader } = require('./swf');
 const { CATEGORY_WORDS } = require('./parse/html');
+const { extForResource, sha1 } = require('./h5');
 
 const MAX_SWF_SIZE = 300 * 1024 * 1024;
 const MAX_COVER_SIZE = 8 * 1024 * 1024;
@@ -50,27 +51,31 @@ function detectImageExt(buffer, contentType) {
 }
 
 class LibraryService {
-  constructor({ store, http, parser, trashItem }) {
+  constructor({ store, http, parser, trashItem, captureH5 }) {
     this.store = store;
     this.http = http;
     this.parser = parser;
     this.trashItem = trashItem || null;
+    this.captureH5 = captureH5 || null;
   }
 
   async saveDraft({ token, draft }) {
     let cached = this.parser.getCached(token);
-    if (!cached) {
+    if (!cached || !cached.draft) {
       // 缓存过期或应用刚重启：按页面地址重新解析一次再保存
       const pageUrl = draft && draft.source && draft.source.pageUrl;
       if (!pageUrl) throw new AppError('EXPIRED', '解析结果已过期，请重新解析后再保存');
       const fresh = await this.parser.parse(pageUrl);
       cached = this.parser.getCached(fresh.token);
-      if (!cached) throw new AppError('EXPIRED', '解析结果已过期，请重新解析后再保存');
+      if (!cached || !cached.draft) throw new AppError('EXPIRED', '解析结果已过期，请重新解析后再保存');
       this.parser.invalidate(fresh.token);
     }
 
+    // H5 / HTML5 游戏：保存时再抓取页面资源，单独走一套流程
+    if (cached.draft.kind === 'h5') return this.saveH5Draft({ token, draft: cached.draft });
+
     const resolved = cached.resolved;
-    const buffer = resolved.buffer;
+    const buffer = resolved && resolved.buffer;
     if (!isSwfBuffer(buffer)) throw new AppError('INVALID_SWF', '下载到的文件不是有效的 Flash 游戏');
 
     const checksum = crypto.createHash('sha1').update(buffer).digest('hex');
@@ -145,6 +150,142 @@ class LibraryService {
       }
       if (error instanceof AppError) throw error;
       throw new AppError('SAVE_FAILED', '保存到本地时出错了：' + error.message);
+    }
+  }
+
+  /** 保存 H5 / HTML5 游戏：运行时捕获页面资源，写入 web/ 与 web-map.json。 */
+  async saveH5Draft({ token, draft }) {
+    if (!draft || !/^https?:\/\//i.test(draft.entryUrl || '')) {
+      throw new AppError('INVALID_URL', '缺少 H5 游戏入口地址，请重新解析');
+    }
+    // 同一个游戏页面保存过就直接返回，不再重复抓取
+    const pageUrl = draft.source && draft.source.pageUrl;
+    const existing = pageUrl ? this.store.findByPageUrl(pageUrl) : null;
+    if (existing) {
+      if (token) this.parser.invalidate(token);
+      return { game: existing, duplicate: true };
+    }
+    if (typeof this.captureH5 !== 'function') {
+      throw new AppError('H5_CAPTURE_FAILED', '当前环境不支持捕获 H5 游戏资源');
+    }
+
+    let captured;
+    try {
+      captured = await this.captureH5(draft.entryUrl);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError('H5_CAPTURE_FAILED', '抓取 H5 游戏资源时出错了：' + ((error && error.message) || '未知错误'));
+    }
+    if (!captured || !Array.isArray(captured.resources) || captured.resources.length === 0) {
+      throw new AppError('H5_CAPTURE_FAILED', '没有抓到这个 H5 游戏的页面资源');
+    }
+
+    const id = makeId();
+    const dir = this.store.gameDir(id);
+    const tmpDir = path.join(this.store.gamesDir, `.tmp-${id}`);
+    const webDir = path.join(tmpDir, 'web');
+    await fsp.mkdir(webDir, { recursive: true });
+    try {
+      const resources = [];
+      let totalSize = 0;
+      let entryResource = null;
+      for (const r of captured.resources) {
+        const buffer = r.buffer;
+        const ext = extForResource(r.url, r.contentType);
+        const file = `${sha1(r.url)}.${ext}`;
+        await fsp.writeFile(path.join(webDir, file), buffer);
+        const record = {
+          url: r.url,
+          key: r.key,
+          baseKey: r.baseKey,
+          host: r.host,
+          pathname: r.pathname,
+          search: r.search || '',
+          file: 'web/' + file,
+          contentType: r.contentType || '',
+          size: buffer.length,
+        };
+        resources.push(record);
+        totalSize += buffer.length;
+        if (r.entry) entryResource = record;
+      }
+      if (!entryResource) entryResource = resources[0];
+      if (!entryResource) throw new AppError('H5_CAPTURE_FAILED', '没有抓到 H5 入口页面');
+
+      const entryUrl = captured.entryUrl || draft.entryUrl;
+      const entryFinalUrl = captured.entryFinalUrl || captured.entryUrl || draft.entryUrl;
+      const map = {
+        version: 1,
+        kind: 'h5',
+        entryUrl,
+        entryFinalUrl,
+        // 4399 h5mini 壳页面：entryKey 指向内层真正的游戏页面，播放时跳过壳脚本
+        entryKey: entryResource.key,
+        shell: !!captured.shell,
+        playEntryUrl: captured.playEntryUrl || '',
+        resources,
+      };
+      await fsp.writeFile(path.join(tmpDir, 'web-map.json'), JSON.stringify(map, null, 2), 'utf8');
+
+      let coverFile = null;
+      if (draft.coverUrl && /^https?:\/\//i.test(draft.coverUrl)) {
+        try {
+          const cover = await this.http.fetchBinary(draft.coverUrl, {
+            referer: (draft.source && draft.source.pageUrl) || entryUrl,
+            timeout: 15000,
+            maxBytes: MAX_COVER_SIZE,
+          });
+          const ext = detectImageExt(cover.buffer, cover.contentType);
+          if (ext) {
+            coverFile = `cover.${ext}`;
+            await fsp.writeFile(path.join(tmpDir, coverFile), cover.buffer);
+          }
+        } catch {
+          coverFile = null; // 封面失败不影响游戏保存
+        }
+      }
+
+      const now = new Date().toISOString();
+      const meta = {
+        id,
+        title: cleanTitle(draft.title) || '未命名 H5 游戏',
+        category: normalizeCategory(draft.category),
+        type: 'h5',
+        kind: 'h5',
+        source: draft.source,
+        entryUrl,
+        entryFinalUrl,
+        entryKey: entryResource.key,
+        h5Shell: !!captured.shell,
+        playEntryUrl: captured.playEntryUrl || '',
+        coverUrl: draft.coverUrl || '',
+        coverFile,
+        fileName: null,
+        size: totalSize,
+        fileCount: resources.length,
+        width: Number(draft.width) || 0,
+        height: Number(draft.height) || 0,
+        checksum: null,
+        loaderChain: [],
+        createdAt: now,
+        updatedAt: now,
+        lastPlayedAt: null,
+        playCount: 0,
+        favorite: false,
+      };
+      await fsp.writeFile(path.join(tmpDir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+      await fsp.rename(tmpDir, dir);
+      const game = this.store.addGame(meta);
+      if (token) this.parser.invalidate(token);
+      return { game, duplicate: false };
+    } catch (error) {
+      try {
+        await fsp.rm(tmpDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+      if (error instanceof AppError) throw error;
+      throw new AppError('SAVE_FAILED', '保存 H5 游戏到本地时出错了：' + error.message);
     }
   }
 

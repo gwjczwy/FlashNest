@@ -13,6 +13,7 @@ const { LibraryService } = require('./lib/library');
 const { createLocalServer } = require('./lib/server');
 const { SwfSniffer } = require('./lib/sniffer');
 const { LauncherService } = require('./lib/launcher');
+const { captureH5 } = require('./lib/h5');
 const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
 
@@ -384,10 +385,24 @@ if (!gotLock) {
       http,
       parser,
       trashItem: async (target) => shell.trashItem(target),
+      // H5 抓取复用在线会话（用户在「在线游戏」页登录过 4399 后，保存需要登录的 H5 页游也能带上登录态）
+      captureH5: async (entryUrl) => {
+        sniffer.beginParse();
+        try {
+          return await captureH5(entryUrl, { http, session: onlineSession });
+        } finally {
+          sniffer.endParse();
+        }
+      },
     });
     localServer = createLocalServer({
       store,
       vendorDir: path.join(__dirname, '..', 'vendor', 'ruffle'),
+      // 本地缺失的 H5 资源在联网时回源抓取并写回缓存
+      fetchRemote: async (url, referer) => {
+        const got = await http.fetchBinary(url, { referer, timeout: 45000, maxBytes: 160 * 1024 * 1024 });
+        return { buffer: got.buffer, contentType: got.contentType };
+      },
     });
     await localServer.start();
     launcher = new LauncherService({ store, localServer });

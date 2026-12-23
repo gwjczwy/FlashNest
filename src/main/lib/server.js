@@ -3,6 +3,9 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  buildH5Index, findH5Resource, h5HostAllowed, mimeForResource, extForResource, sha1,
+} = require('./h5');
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -227,10 +230,166 @@ function serveFile(res, filePath, { contentType, cache = 'no-cache' } = {}) {
   fs.createReadStream(filePath).pipe(res);
 }
 
-function createLocalServer({ store, vendorDir }) {
+/** H5 资源响应带的 CORS 头：页面脚本里的跨域 XHR 被重定向到本地后仍能读取响应。 */
+function h5CorsHeaders(req) {
+  const origin = req.headers && req.headers.origin;
+  if (origin) {
+    return {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Allow-Credentials': 'true',
+      Vary: 'Origin',
+    };
+  }
+  return { 'Access-Control-Allow-Origin': '*' };
+}
+
+/** 带 Range 支持的静态文件响应（H5 游戏的音频、视频、大 WASM 会用到）。 */
+function serveH5File(req, res, filePath, meta = {}) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+    return;
+  }
+  const ext = path.extname(filePath).slice(1);
+  const headers = {
+    'Content-Type': mimeForResource(meta.contentType, ext),
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+    ...h5CorsHeaders(req),
+  };
+  const range = req.headers.range;
+  if (range) {
+    const rm = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (rm) {
+      let start = rm[1] === '' ? null : Number(rm[1]);
+      let end = rm[2] === '' ? null : Number(rm[2]);
+      if (start === null && end !== null) {
+        start = Math.max(0, stat.size - end);
+        end = stat.size - 1;
+      } else {
+        if (start === null) start = 0;
+        if (end === null || end >= stat.size) end = stat.size - 1;
+      }
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < stat.size) {
+        res.writeHead(206, {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': end - start + 1,
+        });
+        if (req.method === 'HEAD') res.end();
+        else fs.createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') res.end();
+  else fs.createReadStream(filePath).pipe(res);
+}
+
+function createLocalServer({ store, vendorDir, fetchRemote }) {
   let port = 0;
+  // H5 游戏资源索引缓存：id -> { stamp, mapFile, dir, map, index }
+  const h5StateCache = new Map();
+  const h5InFlight = new Map();
+
+  function loadH5(id) {
+    const game = store.getGame(id);
+    if (!game || game.kind !== 'h5') return null;
+    const dir = store.gameDir(id);
+    const mapFile = path.join(dir, 'web-map.json');
+    let stat;
+    try {
+      stat = fs.statSync(mapFile);
+    } catch {
+      return null;
+    }
+    const cached = h5StateCache.get(id);
+    if (cached && cached.stamp === stat.mtimeMs) return cached;
+    let map;
+    try {
+      map = JSON.parse(fs.readFileSync(mapFile, 'utf8'));
+    } catch {
+      return null;
+    }
+    const state = { stamp: stat.mtimeMs, mapFile, dir, map, index: buildH5Index(map) };
+    h5StateCache.set(id, state);
+    return state;
+  }
+
+  /** 在线回源：本地没有的资源，联网时从原站抓回来并写回缓存。 */
+  async function fetchAndCacheH5(state, host, pathname, search, referer) {
+    if (typeof fetchRemote !== 'function') return null;
+    if (!h5HostAllowed(state.index, host)) return null;
+    const remoteUrl = `https://${host}${pathname}${search || ''}`;
+    if (h5InFlight.has(remoteUrl)) return h5InFlight.get(remoteUrl);
+    const task = (async () => {
+      try {
+        const got = await fetchRemote(remoteUrl, referer);
+        if (!got || !got.buffer) return null;
+        const ext = extForResource(remoteUrl, got.contentType);
+        const file = `${sha1(remoteUrl)}.${ext}`;
+        const abs = path.join(state.dir, 'web', file);
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, got.buffer);
+        const u = new URL(remoteUrl);
+        const rec = {
+          url: remoteUrl,
+          key: u.host + u.pathname + u.search,
+          baseKey: u.host + u.pathname,
+          host: u.host,
+          pathname: u.pathname,
+          search: u.search,
+          file: 'web/' + file,
+          contentType: got.contentType || '',
+          size: got.buffer.length,
+        };
+        state.map.resources.push(rec);
+        state.index.byKey.set(rec.key, rec);
+        if (!state.index.byBase.has(rec.baseKey)) state.index.byBase.set(rec.baseKey, rec);
+        state.index.hosts.add(rec.host);
+        try {
+          const tmp = `${state.mapFile}.${process.pid}.${Date.now()}.tmp`;
+          fs.writeFileSync(tmp, JSON.stringify(state.map));
+          fs.renameSync(tmp, state.mapFile);
+          state.stamp = fs.statSync(state.mapFile).mtimeMs;
+        } catch {
+          // 写回索引失败不影响本次响应
+        }
+        return { file: rec.file, contentType: rec.contentType };
+      } catch {
+        return null;
+      } finally {
+        h5InFlight.delete(remoteUrl);
+      }
+    })();
+    h5InFlight.set(remoteUrl, task);
+    return task;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
+      if (req.method === 'OPTIONS') {
+        const origin = req.headers.origin || '*';
+        const headers = {
+          'Access-Control-Allow-Origin': origin,
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
+          'Access-Control-Max-Age': '600',
+        };
+        if (origin !== '*') {
+          headers['Access-Control-Allow-Credentials'] = 'true';
+          headers.Vary = 'Origin';
+        }
+        res.writeHead(204, headers);
+        res.end();
+        return;
+      }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         send(res, 405, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Method not allowed');
         return;
@@ -312,6 +471,58 @@ function createLocalServer({ store, vendorDir }) {
         res.writeHead(200, { ...headers, 'Content-Length': stat.size });
         if (req.method === 'HEAD') res.end();
         else fs.createReadStream(filePath).pipe(res);
+        return;
+      }
+
+      // ---- H5 / HTML5 游戏本地资源 ----
+      const h5m = /^\/h5\/([a-z0-9_\-]+)(?:\/(.*))?$/i.exec(url.pathname);
+      if (h5m) {
+        const h5id = h5m[1];
+        const state = loadH5(h5id);
+        if (!state) {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        const rest = h5m[2] || '';
+        if (!rest) {
+          // /h5/<id>：跳转到入口页面在本地服务里的原始路径
+          const entryRec = state.index.byKey.get(state.map.entryKey) || state.index.byBase.get(state.map.entryKey);
+          if (entryRec) {
+            res.writeHead(302, { Location: `/h5/${h5id}/${entryRec.host}${entryRec.pathname}${entryRec.search || ''}` });
+            res.end();
+          } else {
+            send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          }
+          return;
+        }
+        const search = url.search || '';
+        let hit = findH5Resource(state.index, rest, search);
+        let filePath = hit ? path.join(state.dir, hit.file) : null;
+        if (!hit) {
+          // 本地没有：联网时回源抓取并写回缓存（离线时请求失败即 404）
+          const seg = rest.split('/')[0] || '';
+          let host = '';
+          let restPath = '';
+          if (seg.includes('.') || seg.includes(':')) {
+            host = seg;
+            restPath = '/' + rest.slice(seg.length).replace(/^\/+/, '');
+          } else {
+            host = state.index.entryHost;
+            restPath = '/' + rest;
+          }
+          if (host) {
+            const got = await fetchAndCacheH5(state, host, restPath, search, state.map.entryFinalUrl || state.map.entryUrl);
+            if (got) {
+              hit = { file: got.file, contentType: got.contentType };
+              filePath = path.join(state.dir, got.file);
+            }
+          }
+        }
+        if (!hit || !filePath) {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        serveH5File(req, res, filePath, hit);
         return;
       }
 

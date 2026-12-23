@@ -84,9 +84,12 @@ class Store {
 
   decorate(game) {
     const dir = this.gameDir(game.id);
+    const mainFile = game.kind === 'h5'
+      ? path.join(dir, 'web-map.json')
+      : path.join(dir, game.fileName || 'game.swf');
     return {
       ...game,
-      exists: fs.existsSync(path.join(dir, game.fileName || 'game.swf')),
+      exists: fs.existsSync(mainFile),
     };
   }
 
