@@ -1243,6 +1243,90 @@
       try { wv.setZoomFactor(1); } catch { /* ignore */ }
     }
 
+    // 在线页里的 4399 / 7k7k 单机 Flash 游戏页：
+    // Electron 没有 Flash 插件，4399 会在游戏位置显示“当前浏览器不支持打开游戏”的提示页。
+    // 进入具体游戏页后自动解析并保存到本地，再用内置兼容内核（Ruffle）在独立窗口打开，
+    // 点进游戏即可直接玩；本地已经保存过的直接启动，不会重复下载。
+    let handledAutoFlashKey = '';
+    let autoFlashBusy = false;
+
+    function onlineGameKey(rawUrl) {
+      let u;
+      try { u = new URL(String(rawUrl || '')); } catch { return ''; }
+      const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+      const path = u.pathname;
+      let m;
+      if (host === '4399.com') {
+        m = /^\/flash\/(\d+)(?:_\d+)?\.html?$/i.exec(path);
+        if (m) return '4399:' + m[1];
+      } else if (host === '7k7k.com') {
+        m = /^\/(?:swf|flash)\/(\d+)\.html?$/i.exec(path);
+        if (m) return '7k7k:' + m[1];
+      }
+      return '';
+    }
+
+    function findSavedGameByPageKey(key) {
+      if (!key || !Array.isArray(state.games)) return null;
+      return state.games.find((g) => {
+        const page = (g.source && (g.source.pageUrl || g.source.playPageUrl || g.source.truePage)) || '';
+        return onlineGameKey(page) === key;
+      }) || null;
+    }
+
+    async function openOnlineFlashGame(key, url) {
+      if (!key || autoFlashBusy) return;
+      autoFlashBusy = true;
+      try {
+        let game = findSavedGameByPageKey(key);
+        if (!game) {
+          showToast('检测到 Flash 游戏，正在保存并用内置内核打开…', 'info');
+          const parsed = await api.parseUrl(url);
+          if (!parsed || !parsed.ok) {
+            const err = parsed && parsed.error;
+            if (err && (err.code === 'NETWORK' || err.code === 'TIMEOUT')) {
+              showToast('在线页无法直接运行 Flash 游戏，自动保存失败：' + (err.message || '网络问题'), 'error');
+            } else if (err && err.code === 'H5_LOGIN_REQUIRED') {
+              showToast('这个游戏需要先登录 4399，请登录后再试', 'error');
+            }
+            return;
+          }
+          const draft = parsed.draft;
+          if (!draft) return;
+          if (draft.kind === 'h5') {
+            // H5 / Unity 游戏浏览器本身能运行，留在在线页直接玩即可
+            return;
+          }
+          const saved = await api.saveDraft({ token: draft.token, draft });
+          if (!saved || !saved.ok) {
+            showToast((saved && saved.error && saved.error.message) || 'Flash 游戏保存失败，请再试一次', 'error');
+            return;
+          }
+          game = saved.game;
+          await refreshState();
+          showToast((saved.duplicate ? '已保存到本地：' : '已自动保存到本地：') + game.title + '，正在打开', 'success');
+        }
+        await playGame(game.id, { engine: 'compatible' });
+      } catch (error) {
+        showToast('在线页 Flash 游戏启动失败：' + (error && error.message ? error.message : '未知错误'), 'error');
+      } finally {
+        autoFlashBusy = false;
+      }
+    }
+
+    function maybeAutoOpenOnlineFlash(rawUrl) {
+      const url = String(rawUrl || '');
+      const key = onlineGameKey(url);
+      if (!key) {
+        // 回到首页 / 分类页 / 搜索页后复位，下次再点进同一个游戏仍会自动打开
+        handledAutoFlashKey = '';
+        return;
+      }
+      if (key === handledAutoFlashKey) return;
+      handledAutoFlashKey = key;
+      openOnlineFlashGame(key, url);
+    }
+
     function setLoading(show) {
       const el = $('#webview-loading');
       if (el) el.classList.toggle('show', !!show);
@@ -1321,6 +1405,7 @@
       sync();
       if (centerPending) scheduleCenter();
       syncHScrollSoon(240);
+      if (state.page === 'online') maybeAutoOpenOnlineFlash(state.onlineCurrentUrl);
     });
 
     wv.addEventListener('did-navigate', (event) => {
@@ -1330,7 +1415,10 @@
     });
 
     wv.addEventListener('did-navigate-in-page', (event) => {
-      if (event.isMainFrame) sync(event.url);
+      if (event.isMainFrame) {
+        sync(event.url);
+        if (state.page === 'online') maybeAutoOpenOnlineFlash(event.url);
+      }
     });
 
     wv.addEventListener('page-title-updated', (event) => {

@@ -13,6 +13,7 @@ const { LibraryService } = require('./lib/library');
 const { createLocalServer } = require('./lib/server');
 const { SwfSniffer } = require('./lib/sniffer');
 const { LauncherService } = require('./lib/launcher');
+const { LoginKeeper } = require('./lib/login');
 const { captureH5 } = require('./lib/h5');
 const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
@@ -32,6 +33,7 @@ let library = null;
 let localServer = null;
 let sniffer = null;
 let launcher = null;
+let loginKeeper = null;
 
 function resolveDataDir() {
   if (process.env.FLASHNEST_DATA_DIR) return path.resolve(process.env.FLASHNEST_DATA_DIR);
@@ -378,6 +380,9 @@ if (!gotLock) {
     store.init();
 
     const onlineSession = session.fromPartition(ONLINE_PARTITION);
+    // 长期保存 4399 / 7k7k 等站点的登录 Cookie：启动时回填，之后每次变化都备份到数据目录
+    loginKeeper = new LoginKeeper();
+    await loginKeeper.init(onlineSession, resolveDataDir());
     sniffer = new SwfSniffer({ session: onlineSession, send: sendToRenderer });
     http = createHttpClient(onlineSession, {
       onRenderStart: () => sniffer.beginParse(),
@@ -443,6 +448,10 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    if (loginKeeper) loginKeeper.flush().catch(() => {});
+    try {
+      session.fromPartition(ONLINE_PARTITION).cookies.flushStore().catch(() => {});
+    } catch { /* ignore */ }
     if (launcher) launcher.closeAll();
     if (localServer) localServer.stop().catch(() => {});
   });

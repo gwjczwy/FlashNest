@@ -7,7 +7,8 @@ const { BrowserWindow, screen, session, shell } = require('electron');
 const { detectRuntimes } = require('./runtime');
 const { AppError } = require('./errors');
 const { buildH5Index } = require('./h5');
-const { USER_AGENT } = require('./http');
+const { USER_AGENT, ONLINE_PARTITION } = require('./http');
+const { syncLoginCookies } = require('./login');
 const { extractGuide } = require('./parse/html');
 
 class LauncherService {
@@ -284,7 +285,7 @@ class LauncherService {
    * - 页面里写死的跨域绝对地址由本窗口专属会话的 webRequest 重定向回本地服务；
    * - 本地没有的资源不拦截，正常联网走原站（在线时还能自动回源补齐，离线时只依赖已保存资源）。
    */
-  openH5(game) {
+  async openH5(game) {
     const existing = this.playWindows.get('h5:' + game.id);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
@@ -306,6 +307,12 @@ class LauncherService {
     const sess = session.fromPartition(`h5play-${game.id}-${Date.now().toString(36)}`);
     try {
       sess.setUserAgent(USER_AGENT);
+    } catch {
+      /* ignore */
+    }
+    // 把在线页登录过的 4399 / 7k7k Cookie 带进本地 H5 播放会话（需要登录的 H5 游戏不再提示未登录）
+    try {
+      await syncLoginCookies(session.fromPartition(ONLINE_PARTITION), sess);
     } catch {
       /* ignore */
     }
@@ -480,7 +487,7 @@ class LauncherService {
     return Promise.resolve({ reused: false });
   }
 
-  openCompatible(game) {
+  async openCompatible(game) {
     const existing = this.playWindows.get(game.id);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
@@ -510,6 +517,12 @@ class LauncherService {
       }
     }
 
+    // 本地兼容窗口也带上在线页的登录 Cookie（单机游戏无影响；联网校验的游戏不会提示未登录）
+    try {
+      await syncLoginCookies(session.fromPartition(ONLINE_PARTITION), session.fromPartition('persist:play'));
+    } catch {
+      /* ignore */
+    }
     const win = new BrowserWindow({
       width: contentW,
       height: contentH,
