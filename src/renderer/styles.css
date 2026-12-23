@@ -258,6 +258,43 @@ input, textarea { user-select: text; }
 .side-storage-note { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: #91a296; }
 .side-storage-note .ico { width: 12px; height: 12px; color: #74a98a; }
 
+/* 侧栏收起 / 展开（缩进成图标栏，给内容区让出空间） */
+.side-collapse {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  margin-top: 10px;
+  padding: 0 9px;
+  flex-shrink: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfb;
+  color: #6d8475;
+  font-size: 11.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.side-collapse:hover { background: #f0f7f2; color: #1a7d45; border-color: #cfe7d7; }
+.side-collapse-ico { display: inline-flex; transition: transform 0.2s ease; }
+.side-collapse-ico .ico { width: 15px; height: 15px; }
+.side-collapse-text { white-space: nowrap; }
+
+.app-shell.sidebar-collapsed .sidebar { width: 66px; flex-basis: 66px; padding-left: 9px; padding-right: 9px; }
+.app-shell.sidebar-collapsed .brand { justify-content: center; padding: 0; }
+.app-shell.sidebar-collapsed .brand-text,
+.app-shell.sidebar-collapsed .nav-label,
+.app-shell.sidebar-collapsed .nav-badge,
+.app-shell.sidebar-collapsed .nav-pill,
+.app-shell.sidebar-collapsed .side-tip,
+.app-shell.sidebar-collapsed .side-storage,
+.app-shell.sidebar-collapsed .side-collapse-text { display: none; }
+.app-shell.sidebar-collapsed .nav-item { justify-content: center; padding: 0; gap: 0; }
+.app-shell.sidebar-collapsed .nav-divider { margin: 8px; }
+.app-shell.sidebar-collapsed .side-collapse { justify-content: center; padding: 0; }
+.app-shell.sidebar-collapsed .side-collapse-ico { transform: rotate(180deg); }
+
 /* 主区域 */
 .main {
   flex: 1;
@@ -1130,6 +1167,65 @@ input, textarea { user-select: text; }
 
 .webview-wrap { position: relative; flex: 1; min-height: 0; background: #fff; }
 #game-webview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; display: flex; }
+.webview-wrap.has-hscroll #game-webview { bottom: 28px; height: auto; }
+
+/* 自定义横向滚动条：macOS 默认隐藏滚动条，这里常显并支持拖动 / 点轨道 / 左右按钮 */
+.hscroll {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  background: rgba(248, 251, 249, 0.97);
+  border-top: 1px solid #e2ece5;
+}
+.hscroll[hidden] { display: none; }
+.hscroll-btn {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #476152;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.hscroll-btn:hover { background: #e7f4ec; color: #128544; }
+.hscroll-btn .ico { width: 14px; height: 14px; }
+.hscroll-track {
+  position: relative;
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  background: #e3ece6;
+  cursor: pointer;
+  overflow: hidden;
+}
+.hscroll-thumb {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  min-width: 36px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #3dc978, #1c9e52);
+  box-shadow: 0 1px 2px rgba(15, 70, 40, 0.25);
+  cursor: grab;
+  touch-action: none;
+  transition: filter 0.15s;
+}
+.hscroll-thumb:hover { filter: brightness(1.05); }
+.hscroll-thumb.dragging { cursor: grabbing; filter: brightness(1.08); }
 
 .webview-loading { position: absolute; inset: 0; z-index: 5; display: none; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.94); overflow: hidden; }
 .webview-loading.show { display: flex; }
@@ -1179,8 +1275,8 @@ input, textarea { user-select: text; }
 .start-site em { font-style: normal; font-size: 10.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .sniff-panel {
-  flex: 0 0 306px;
-  width: 306px;
+  flex: 0 0 304px;
+  width: 304px;
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -1188,8 +1284,56 @@ input, textarea { user-select: text; }
   border-radius: 20px;
   overflow: hidden;
   box-shadow: 0 18px 46px -30px rgba(15, 60, 35, 0.38);
+  transition: flex-basis 0.22s ease, width 0.22s ease, border-radius 0.22s ease;
 }
-.sniff-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 15px 12px 12px 15px; border-bottom: 1px solid #eef3ef; flex-shrink: 0; }
+/* 收起时缩进成一条窄栏，只留雷达图标、数量与竖排文字 */
+.sniff-panel.collapsed {
+  flex: 0 0 46px;
+  width: 46px;
+  border-radius: 16px;
+}
+.sniff-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.sniff-rail { display: none; }
+.sniff-panel.collapsed .sniff-body { display: none; }
+.sniff-panel.collapsed .sniff-rail {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 12px 0;
+  background: transparent;
+  color: #476152;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.sniff-rail:hover { background: #f3faf5; color: #128544; }
+.sniff-rail-ico {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: #e9f7ee;
+  color: #15924b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sniff-rail-ico .ico { width: 17px; height: 17px; }
+.sniff-rail-label { writing-mode: vertical-rl; font-size: 11.5px; font-weight: 700; letter-spacing: 2px; line-height: 1; }
+.sniff-rail-count { flex-shrink: 0; }
+.sniff-rail-count.zero { background: #f0f4f1; color: #8b9d90; }
+.sniff-panel.attention .sniff-rail-ico { animation: railPulse 0.9s ease-in-out 2; }
+@keyframes railPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(34, 170, 88, 0); }
+  50% { box-shadow: 0 0 0 7px rgba(34, 170, 88, 0.18); }
+}
+.sniff-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 15px 10px 12px 15px; border-bottom: 1px solid #eef3ef; flex-shrink: 0; }
+.sniff-head-actions { display: flex; align-items: center; gap: 1px; flex-shrink: 0; }
+.sniff-collapse-btn { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 8px; }
+.sniff-collapse-btn .ico { width: 16px; height: 16px; }
 .sniff-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .sniff-ico { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 11px; background: #e9f7ee; color: #15924b; display: flex; align-items: center; justify-content: center; }
 .sniff-ico .ico { width: 20px; height: 20px; }
@@ -1515,7 +1659,7 @@ input, textarea { user-select: text; }
   .sidebar { width: 212px; flex-basis: 212px; padding-left: 12px; padding-right: 12px; }
   #home-content, .page-inner, .settings-wrap { padding-left: 22px; padding-right: 22px; }
   .online-inner { padding-left: 20px; padding-right: 20px; }
-  .sniff-panel { flex-basis: 288px; width: 288px; }
+  .sniff-panel:not(.collapsed) { flex-basis: 288px; width: 288px; }
   .hero-card { padding-left: 24px; padding-right: 24px; }
   .mode-grid { grid-template-columns: repeat(2, 1fr); }
 }
@@ -1524,7 +1668,7 @@ input, textarea { user-select: text; }
   .home-bottom { grid-template-columns: 1fr; }
   .recent-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .recent-cover { width: 74px; height: 74px; flex-basis: 74px; border-radius: 18px; }
-  .sniff-panel { flex-basis: 268px; width: 268px; }
+  .sniff-panel:not(.collapsed) { flex-basis: 268px; width: 268px; }
   .online-start-grid { grid-template-columns: 1fr; }
   .runtime-grid { grid-template-columns: 1fr; }
 }

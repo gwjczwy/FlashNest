@@ -38,22 +38,22 @@
     </div>
 
     <nav class="nav" aria-label="主导航">
-      <button class="nav-item active" data-nav="home" type="button">
+      <button class="nav-item active" data-nav="home" type="button" title="首页">
         <span class="nav-ico" data-ico="home"></span>
         <span class="nav-label">首页</span>
       </button>
-      <button class="nav-item" data-nav="local" type="button">
+      <button class="nav-item" data-nav="local" type="button" title="本地游戏">
         <span class="nav-ico" data-ico="grid"></span>
         <span class="nav-label">本地游戏</span>
         <span class="nav-badge" id="nav-count">0</span>
       </button>
-      <button class="nav-item" data-nav="online" type="button">
+      <button class="nav-item" data-nav="online" type="button" title="在线游戏">
         <span class="nav-ico" data-ico="compass"></span>
         <span class="nav-label">在线游戏</span>
         <span class="nav-pill"><i></i>嗅探</span>
       </button>
       <div class="nav-divider"></div>
-      <button class="nav-item" data-nav="settings" type="button">
+      <button class="nav-item" data-nav="settings" type="button" title="设置">
         <span class="nav-ico" data-ico="settings"></span>
         <span class="nav-label">设置</span>
       </button>
@@ -77,6 +77,11 @@
       <div class="storage-bar"><i id="side-size-bar" style="width:0%"></i></div>
       <div class="side-storage-note"><span data-ico="shield"></span>数据只保存在这台电脑</div>
     </div>
+
+    <button class="side-collapse" id="sidebar-toggle" type="button" title="收起侧栏" aria-label="收起侧栏">
+      <span class="side-collapse-ico" data-ico="chevronLeft"></span>
+      <span class="side-collapse-text">收起侧栏</span>
+    </button>
   </aside>
 
   <main class="main" id="main">
@@ -189,22 +194,37 @@
                 <div class="webview-loading-inner"><span class="spinner"></span><span>正在打开页面…</span></div>
               </div>
               <webview id="game-webview" partition="persist:online"></webview>
+              <div class="hscroll" id="webview-hscroll" hidden>
+                <button class="hscroll-btn" id="hscroll-left" type="button" title="向左滚动" aria-label="向左滚动"><span data-ico="chevronLeft"></span></button>
+                <div class="hscroll-track" id="hscroll-track"><div class="hscroll-thumb" id="hscroll-thumb"></div></div>
+                <button class="hscroll-btn" id="hscroll-right" type="button" title="向右滚动" aria-label="向右滚动"><span data-ico="chevronRight"></span></button>
+              </div>
             </div>
           </section>
 
-          <aside class="sniff-panel">
-            <div class="sniff-head">
-              <div class="sniff-title">
-                <span class="sniff-ico" data-ico="radar"></span>
-                <div>
-                  <h3>嗅探结果 <span class="count-badge" id="sniff-count">0</span></h3>
-                  <p>自动抓取页面加载的 .swf 文件</p>
+          <aside class="sniff-panel collapsed" id="sniff-panel">
+            <button class="sniff-rail" id="sniff-toggle" type="button" title="展开嗅探结果" aria-label="展开嗅探结果">
+              <span class="sniff-rail-ico" data-ico="radar"></span>
+              <span class="sniff-rail-label">嗅探结果</span>
+              <span class="count-badge sniff-rail-count zero" id="sniff-rail-count">0</span>
+            </button>
+            <div class="sniff-body">
+              <div class="sniff-head">
+                <div class="sniff-title">
+                  <span class="sniff-ico" data-ico="radar"></span>
+                  <div>
+                    <h3>嗅探结果 <span class="count-badge" id="sniff-count">0</span></h3>
+                    <p>自动抓取页面加载的 .swf 文件</p>
+                  </div>
+                </div>
+                <div class="sniff-head-actions">
+                  <button class="text-btn" id="sniff-clear" type="button">清空</button>
+                  <button class="icon-btn sniff-collapse-btn" id="sniff-collapse" type="button" title="收起嗅探结果" aria-label="收起嗅探结果"><span data-ico="chevronRight"></span></button>
                 </div>
               </div>
-              <button class="text-btn" id="sniff-clear" type="button">清空</button>
+              <div class="sniff-list" id="sniff-list"></div>
+              <div class="sniff-foot"><span data-ico="shield"></span>嗅探只读取游戏文件地址，不会上传任何数据</div>
             </div>
-            <div class="sniff-list" id="sniff-list"></div>
-            <div class="sniff-foot"><span data-ico="shield"></span>嗅探只读取游戏文件地址，不会上传任何数据</div>
           </aside>
         </div>
       </div>

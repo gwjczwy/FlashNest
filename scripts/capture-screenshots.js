@@ -62,7 +62,7 @@ async function main() {
 
   // 软件 WebGL：让兼容内核（Ruffle）有 WebGL 可用，截图中不会出现“硬件加速被禁用”的提示条
   const app = await electron.launch({
-    args: [ROOT, '--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
+    args: [ROOT, '--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', `--user-data-dir=${path.join(dataDir, 'userdata')}`],
     cwd: ROOT,
     env: { ...process.env, FLASHNEST_DATA_DIR: dataDir, ELECTRON_DISABLE_SANDBOX: '1' },
     timeout: 40000,

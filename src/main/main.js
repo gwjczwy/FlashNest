@@ -250,6 +250,8 @@ function registerIpc() {
         allowed.lastOnlineUrl = patch.lastOnlineUrl;
       }
       if (['home', 'local', 'online', 'settings'].includes(patch.lastPage)) allowed.lastPage = patch.lastPage;
+      if (typeof patch.sidebarCollapsed === 'boolean') allowed.sidebarCollapsed = patch.sidebarCollapsed;
+      if (typeof patch.sniffCollapsed === 'boolean') allowed.sniffCollapsed = patch.sniffCollapsed;
     }
     const prefs = store.updatePrefs(allowed);
     return { prefs, runtimes: launcher.getRuntimes(), stats: store.stats() };
@@ -411,7 +413,13 @@ if (!gotLock) {
     app.on('web-contents-created', (_event, contents) => {
       if (contents.getType() !== 'webview') return;
       contents.setWindowOpenHandler(({ url }) => {
-        if (/^https?:\/\//i.test(url)) contents.loadURL(url).catch(() => {});
+        // 很多小游戏站用 <base target="_blank"> / window.open 开新窗口，
+        // 在在线页里统一改为当前 webview 打开；放到下一轮事件循环再加载，避免请求被同步丢弃
+        if (/^https?:\/\//i.test(url)) {
+          setImmediate(() => {
+            if (!contents.isDestroyed()) contents.loadURL(url).catch(() => {});
+          });
+        }
         return { action: 'deny' };
       });
       const rescan = () => { if (sniffer && sniffer.parsingDepth === 0) scanWebview(contents); };

@@ -265,6 +265,7 @@
     state.runtimes = res.runtimes || state.runtimes;
     state.appInfo = res.appInfo || state.appInfo;
     if (res.serverBase) state.serverBase = res.serverBase;
+    applyLayoutPrefs();
     renderSidebar();
     if (state.page === 'home') renderHome();
     else if (state.page === 'local') renderLocal();
@@ -284,6 +285,21 @@
       const pct = state.stats.totalBytes > 0 ? Math.max(4, Math.min(100, (state.stats.totalBytes / (200 * 1024 * 1024)) * 100)) : 0;
       bar.style.width = pct + '%';
     }
+  }
+
+  // 左右两侧都可收起：侧栏缩成图标栏，嗅探结果缩成一条窄栏
+  function applyLayoutPrefs() {
+    const collapsed = !!state.prefs.sidebarCollapsed;
+    const shell = $('.app-shell');
+    if (shell) shell.classList.toggle('sidebar-collapsed', collapsed);
+    const toggle = $('#sidebar-toggle');
+    if (toggle) {
+      const label = collapsed ? '展开侧栏' : '收起侧栏';
+      toggle.title = label;
+      toggle.setAttribute('aria-label', label);
+    }
+    const panel = $('#sniff-panel');
+    if (panel) panel.classList.toggle('collapsed', state.prefs.sniffCollapsed !== false);
   }
 
   function recordGameUpdate(updated) {
@@ -1058,6 +1074,143 @@
     const addr = $('#wb-address');
     let loadTimer = null;
 
+    // 打开游戏页后，自动把横向可视区域对准游戏画面（操作指南等内容仍可左右拖动查看）
+    const CENTER_GAME_JS = `(() => {
+      try {
+        const p = String(location.pathname || '') + String(location.search || '');
+        const isGamePage = /(?:^|\\/)(?:flash|swf|game|games|h5|play|g)\\/|\\/flash\\/\\d+|\\.swf(?:$|\\?)/i.test(p);
+        if (!isGamePage) return { ok: false, reason: 'not-game' };
+        const el = document.documentElement;
+        const max = Math.max(0, (el ? el.scrollWidth : 0) - window.innerWidth);
+        if (max <= 4) return { ok: true, max: max, moved: false };
+        const vw = window.innerWidth;
+        const cands = [];
+        const add = (node, priority) => {
+          if (!node || !node.getBoundingClientRect) return;
+          const r = node.getBoundingClientRect();
+          if (r.width < 220 || r.height < 140) return;
+          const cs = getComputedStyle(node);
+          if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return;
+          cands.push({ priority: priority, area: r.width * r.height, cx: r.left + (window.scrollX || 0) + r.width / 2, tag: node.tagName });
+        };
+        document.querySelectorAll('embed, object, canvas').forEach((n) => add(n, 3));
+        document.querySelectorAll('iframe').forEach((n) => {
+          const hint = ((n.id || '') + ' ' + (n.className || '') + ' ' + (n.src || '')).toLowerCase();
+          if (/game|play|4399|7k7k|17yy|7724|swf|h5|unity|wasm/.test(hint)) add(n, 2);
+        });
+        document.querySelectorAll('#game, #game_frame, #gameFrame, [id*="game" i], [class*="game" i]').forEach((n) => add(n, 1));
+        cands.sort((a, b) => (b.priority - a.priority) || (b.area - a.area));
+        let target = cands.length ? (cands[0].cx - vw / 2) : (max / 2);
+        target = Math.max(0, Math.min(max, Math.round(target)));
+        window.scrollTo(target, window.scrollY || 0);
+        return { ok: true, max: max, moved: target > 0, target: target, pick: cands.length ? cands[0].tag : 'page' };
+      } catch (e) { return { ok: false, err: String(e && e.message || e) }; }
+    })()`;
+
+    let centerPending = false;
+    let centerToken = 0;
+    const hState = { x: 0, vw: 0, sw: 0 };
+    let hSyncTimer = null;
+    let scrollRaf = 0;
+    let pendingScrollX = null;
+
+    function hscrollEls() {
+      return { bar: $('#webview-hscroll'), track: $('#hscroll-track'), thumb: $('#hscroll-thumb'), wrap: wv.parentElement };
+    }
+
+    function renderHScrollUI() {
+      const { bar, track, thumb, wrap } = hscrollEls();
+      if (!bar || !track || !thumb) return;
+      const max = Math.max(0, hState.sw - hState.vw);
+      const show = state.page === 'online' && max > 2 && hState.vw > 0;
+      bar.hidden = !show;
+      if (wrap) wrap.classList.toggle('has-hscroll', show);
+      if (!show) return;
+      const trackW = track.clientWidth || 0;
+      if (trackW <= 0) return;
+      const thumbW = Math.max(36, Math.round(trackW * (hState.vw / hState.sw)));
+      thumb.style.width = thumbW + 'px';
+      const range = Math.max(1, trackW - thumbW);
+      const pos = Math.min(1, Math.max(0, hState.x / max)) * range;
+      thumb.style.transform = `translateX(${Math.round(pos)}px)`;
+    }
+
+    function syncHScroll() {
+      if (state.page !== 'online' || !state.webviewReady) {
+        hState.sw = 0;
+        renderHScrollUI();
+        return;
+      }
+      wv.executeJavaScript('({x: Math.round(window.scrollX || 0), vw: window.innerWidth, sw: Math.max(document.documentElement ? document.documentElement.scrollWidth : 0, document.body ? document.body.scrollWidth : 0)})')
+        .then((info) => {
+          if (!info || !info.vw) return;
+          hState.x = Number(info.x) || 0;
+          hState.vw = Number(info.vw) || 0;
+          hState.sw = Number(info.sw) || 0;
+          renderHScrollUI();
+        })
+        .catch(() => { /* 页面跳转中忽略 */ });
+    }
+
+    function syncHScrollSoon(delay) {
+      clearTimeout(hSyncTimer);
+      hSyncTimer = setTimeout(syncHScroll, delay == null ? 120 : delay);
+    }
+
+    function scrollGuestTo(x) {
+      pendingScrollX = Math.round(Number(x) || 0);
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        const nx = Math.max(0, pendingScrollX || 0);
+        wv.executeJavaScript(`window.scrollTo(${nx}, window.scrollY || 0)`).catch(() => {});
+      });
+    }
+
+    function scheduleCenter() {
+      if (!centerPending) return;
+      const token = ++centerToken;
+      const delays = [260, 950, 1900];
+      delays.forEach((delay, idx) => {
+        setTimeout(() => {
+          if (token !== centerToken || !centerPending) return;
+          wv.executeJavaScript(CENTER_GAME_JS).then((res) => {
+            if (token !== centerToken || !centerPending) return;
+            if (res && res.reason === 'not-game') { centerPending = false; return; }
+            if (res && res.ok && (res.moved || res.max <= 4 || idx === delays.length - 1)) {
+              centerPending = false;
+              syncHScrollSoon(80);
+            }
+          }).catch(() => {});
+        }, delay);
+      });
+    }
+
+    function prepareGuest() {
+      // 4399 等站点用 <base target="_blank"> 打开链接，在 webview 里会变成新窗口请求而看起来点不动；
+      // 统一改为当前窗口跳转。
+      const script = `(() => {
+        try {
+          document.querySelectorAll('base[target]').forEach((b) => b.setAttribute('target', '_self'));
+          document.querySelectorAll('a[target]').forEach((a) => {
+            const t = (a.getAttribute('target') || '').toLowerCase();
+            if (t && t !== '_self') a.setAttribute('target', '_self');
+          });
+        } catch (e) {}
+      })()`;
+      try { wv.executeJavaScript(script).catch(() => {}); } catch { /* ignore */ }
+      // 页面保持 100% 原始大小（清晰可读），超宽部分用底部自定义横向滚动条查看，不缩放页面。
+      // 很多小游戏站给 body 设了 overflow-x: hidden，这里放开并把原生横向滚动条隐藏，由自定义滚动条接管。
+      const css = `
+        html { overflow-x: auto !important; }
+        body { overflow-x: visible !important; }
+        html::-webkit-scrollbar:horizontal { height: 0 !important; display: none !important; }
+      `;
+      try { wv.insertCSS(css).catch(() => {}); } catch { /* ignore */ }
+      // 清除旧版本可能按窗口宽度缩小后留在站点上的缩放，始终恢复 100%
+      try { wv.setZoomFactor(1); } catch { /* ignore */ }
+    }
+
     function setLoading(show) {
       const el = $('#webview-loading');
       if (el) el.classList.toggle('show', !!show);
@@ -1116,12 +1269,15 @@
     wv.addEventListener('dom-ready', () => {
       state.webviewReady = true;
       sync();
+      prepareGuest();
+      syncHScrollSoon(380);
     });
 
     wv.addEventListener('did-start-loading', () => {
       setLoading(true);
       clearTimeout(loadTimer);
       loadTimer = setTimeout(() => setLoading(false), 25000);
+      centerPending = true;
     });
 
     wv.addEventListener('did-stop-loading', () => {
@@ -1131,10 +1287,14 @@
       state.onlineBootstrapped = true;
       if (start) start.classList.add('hidden');
       sync();
+      if (centerPending) scheduleCenter();
+      syncHScrollSoon(240);
     });
 
     wv.addEventListener('did-navigate', (event) => {
       sync(event.url);
+      centerPending = true;
+      scheduleCenter();
     });
 
     wv.addEventListener('did-navigate-in-page', (event) => {
@@ -1188,6 +1348,79 @@
       const btn = e.target.closest('.start-site');
       if (btn) navigateWebview(btn.dataset.url);
     });
+
+    // 自定义横向滚动条：拖动滑块、点击轨道、左右按钮
+    const hTrack = $('#hscroll-track');
+    const hThumb = $('#hscroll-thumb');
+    if (hThumb && hTrack) {
+      let drag = null;
+      hThumb.addEventListener('pointerdown', (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const trackW = hTrack.clientWidth || 1;
+        const thumbW = hThumb.getBoundingClientRect().width || 36;
+        drag = {
+          startX: e.clientX,
+          startScroll: hState.x,
+          range: Math.max(1, trackW - thumbW),
+          max: Math.max(1, hState.sw - hState.vw),
+        };
+        hThumb.classList.add('dragging');
+        try { hThumb.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      });
+      hThumb.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        const target = Math.max(0, Math.min(drag.max, drag.startScroll + (dx / drag.range) * drag.max));
+        hState.x = target;
+        renderHScrollUI();
+        scrollGuestTo(target);
+      });
+      const endDrag = () => {
+        if (!drag) return;
+        drag = null;
+        hThumb.classList.remove('dragging');
+        syncHScrollSoon(100);
+      };
+      hThumb.addEventListener('pointerup', endDrag);
+      hThumb.addEventListener('pointercancel', endDrag);
+      hThumb.addEventListener('lostpointercapture', endDrag);
+      hTrack.addEventListener('pointerdown', (e) => {
+        if (drag) return;
+        const rect = hTrack.getBoundingClientRect();
+        const thumbW = hThumb.getBoundingClientRect().width || 36;
+        const max = Math.max(1, hState.sw - hState.vw);
+        const usable = Math.max(1, rect.width - thumbW);
+        const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left - thumbW / 2) / usable));
+        const target = ratio * max;
+        hState.x = target;
+        renderHScrollUI();
+        scrollGuestTo(target);
+        syncHScrollSoon(140);
+      });
+    }
+    const hStep = () => Math.max(140, Math.round((hState.vw || 800) * 0.45));
+    $('#hscroll-left').addEventListener('click', () => {
+      const target = Math.max(0, (hState.x || 0) - hStep());
+      hState.x = target;
+      renderHScrollUI();
+      scrollGuestTo(target);
+      syncHScrollSoon(120);
+    });
+    $('#hscroll-right').addEventListener('click', () => {
+      const max = Math.max(0, hState.sw - hState.vw);
+      const target = Math.min(max, (hState.x || 0) + hStep());
+      hState.x = target;
+      renderHScrollUI();
+      scrollGuestTo(target);
+      syncHScrollSoon(120);
+    });
+
+    // 页面内滚动（触控板横滑、滚轮）后同步滑块位置
+    setInterval(() => {
+      if (state.page === 'online' && state.webviewReady && !document.hidden) syncHScroll();
+    }, 450);
   }
 
   function navigateWebview(rawUrl) {
@@ -1206,6 +1439,8 @@
     state.onlineBootstrapped = true;
     state.onlineCurrentUrl = url;
     if (addr) addr.blur();
+    // 新打开页面：等加载完成后默认对准游戏画面
+    // （centerPending 在 did-navigate / did-start-loading 里置位，这里兜底首次直接设置 src 的情况）
     if (!state.webviewReady) {
       wv.src = url;
     } else {
@@ -1277,7 +1512,12 @@
     const list = $('#sniff-list');
     const count = $('#sniff-count');
     const clear = $('#sniff-clear');
+    const railCount = $('#sniff-rail-count');
     if (count) count.textContent = String(state.sniffItems.length);
+    if (railCount) {
+      railCount.textContent = String(state.sniffItems.length);
+      railCount.classList.toggle('zero', state.sniffItems.length === 0);
+    }
     if (clear) clear.style.visibility = state.sniffItems.length ? 'visible' : 'hidden';
     if (!list) return;
     list.innerHTML = state.sniffItems.length ? state.sniffItems.map(sniffItemHtml).join('') : sniffEmptyHtml();
@@ -1308,6 +1548,14 @@
     }
   }
 
+  let sniffPulseTimer = 0;
+
+  function setSniffCollapsed(collapsed) {
+    state.prefs.sniffCollapsed = !!collapsed;
+    applyLayoutPrefs();
+    api.updatePrefs({ sniffCollapsed: !!collapsed }).then((res) => { if (res && res.ok) state.prefs = res.prefs; }).catch(() => {});
+  }
+
   function bindSniffEvents() {
     api.onSniffFound((item) => {
       if (!item || !item.url) return;
@@ -1315,7 +1563,18 @@
       state.sniffItems.unshift(item);
       if (state.sniffItems.length > 60) state.sniffItems.length = 60;
       renderSniffList();
+      // 嗅探栏收起时闪一下提醒有新结果，但不强制展开抢空间
+      const panel = $('#sniff-panel');
+      if (panel && panel.classList.contains('collapsed')) {
+        panel.classList.remove('attention');
+        void panel.offsetWidth;
+        panel.classList.add('attention');
+        clearTimeout(sniffPulseTimer);
+        sniffPulseTimer = setTimeout(() => panel.classList.remove('attention'), 1900);
+      }
     });
+    $('#sniff-toggle').addEventListener('click', () => setSniffCollapsed(false));
+    $('#sniff-collapse').addEventListener('click', () => setSniffCollapsed(true));
     $('#sniff-clear').addEventListener('click', async () => {
       state.sniffItems = [];
       state.sniffSaved = {};
@@ -1525,6 +1784,12 @@
     // 侧栏导航
     $$('.nav-item').forEach((btn) => btn.addEventListener('click', () => go(btn.dataset.nav)));
     $('#side-tip-online').addEventListener('click', () => go('online'));
+    $('#sidebar-toggle').addEventListener('click', () => {
+      const next = !state.prefs.sidebarCollapsed;
+      state.prefs.sidebarCollapsed = next;
+      applyLayoutPrefs();
+      api.updatePrefs({ sidebarCollapsed: next }).then((res) => { if (res && res.ok) state.prefs = res.prefs; }).catch(() => {});
+    });
 
     // 首页（事件委托）
     const home = $('#home-content');

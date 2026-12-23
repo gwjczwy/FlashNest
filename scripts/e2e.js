@@ -57,7 +57,7 @@ async function getState(win) {
 async function main() {
   log('启动应用', `数据目录 ${dataDir}`);
   const app = await electron.launch({
-    args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+    args: [ROOT, '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', `--user-data-dir=${path.join(dataDir, 'userdata')}`],
     cwd: ROOT,
     env: {
       ...process.env,
@@ -235,6 +235,11 @@ async function main() {
       console.log('   [debug online]', addr, body.slice(0, 300).replace(/\s+/g, ' '));
       throw e;
     });
+    // 嗅探结果默认收在右侧窄栏里，点一下展开后再保存
+    if (await win.locator('#sniff-panel.collapsed').count()) {
+      await win.click('#sniff-toggle');
+      await win.waitForSelector('#sniff-panel:not(.collapsed)', { timeout: 3000 });
+    }
     const sniffNames = await win.locator('#sniff-list .sniff-name').allTextContents();
     const sniffHosts = await win.locator('#sniff-list .sniff-host').allTextContents();
     log('webview 嗅探到游戏', `${sniffItem} 条：${sniffNames.map((n, i) => `${n.trim()}（${(sniffHosts[i] || '').split('·')[0].trim()}）`).join('、')}`);

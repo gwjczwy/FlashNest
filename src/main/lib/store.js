@@ -12,6 +12,8 @@ const DEFAULT_PREFS = {
   lastOnlineUrl: 'https://www.4399.com/',
   lastPage: 'home',
   windowBounds: null,
+  sidebarCollapsed: false,
+  sniffCollapsed: true,
 };
 
 function atomicWriteJson(file, data) {
