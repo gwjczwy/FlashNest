@@ -73,6 +73,7 @@ function pathCandidates(platform, env) {
       { path: path.join(env.HOME || '', 'Applications/Flash Player.app'), name: 'Flash Player 独立播放器' },
     ]) players.push(p);
     for (const p of [
+      { path: '/Applications/360Chrome.app', name: '360 极速浏览器' },
       { path: '/Applications/360极速浏览器.app', name: '360 极速浏览器' },
       { path: '/Applications/360浏览器.app', name: '360 浏览器' },
       { path: '/Applications/QQ浏览器.app', name: 'QQ 浏览器' },

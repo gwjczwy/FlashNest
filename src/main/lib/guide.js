@@ -315,29 +315,33 @@ function guideDrawerAssets(game) {
   if (!parts.length) return '';
   return `
 <style>
-#fn-guide-tab{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:60;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 7px;border:0;border-radius:12px 0 0 12px;background:rgba(17,26,22,.9);color:#e9f2ec;font:600 12px/1.2 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.35);backdrop-filter:blur(8px);transition:opacity .18s,background .18s}
-#fn-guide-tab:hover{background:rgba(31,157,85,.94)}
-#fn-guide-tab svg{width:16px;height:16px;flex:0 0 auto}
-#fn-guide-tab span{writing-mode:vertical-rl;letter-spacing:2px}
-#fn-guide-panel{position:fixed;top:0;right:0;bottom:0;width:min(310px,82vw);z-index:65;background:rgba(13,21,17,.96);backdrop-filter:blur(12px);border-left:1px solid rgba(255,255,255,.1);box-shadow:-18px 0 44px rgba(0,0,0,.4);color:#e9f2ec;display:flex;flex-direction:column;transform:translateX(102%);transition:transform .22s ease;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;text-align:left}
+#fn-guide-tab{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:60;display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 5px;border:0;border-radius:10px 0 0 10px;background:rgba(17,26,22,.82);color:#e9f2ec;font:600 11px/1.1 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;cursor:grab;box-shadow:0 6px 16px rgba(0,0,0,.28);backdrop-filter:blur(6px);transition:top .22s ease,left .22s ease,right .22s ease,opacity .18s,background .18s;touch-action:none;user-select:none;-webkit-user-select:none}
+#fn-guide-tab:hover{background:rgba(31,157,85,.92)}
+#fn-guide-tab.dragging{cursor:grabbing;transition:none;opacity:.94}
+#fn-guide-tab.on-left{right:auto;left:0;border-radius:0 10px 10px 0}
+#fn-guide-tab svg{width:13px;height:13px;flex:0 0 auto;pointer-events:none}
+#fn-guide-tab span{writing-mode:vertical-rl;letter-spacing:1px;pointer-events:none}
+#fn-guide-panel{position:fixed;top:0;bottom:0;width:min(252px,78vw);z-index:65;background:rgba(13,21,17,.96);backdrop-filter:blur(12px);color:#e9f2ec;display:flex;flex-direction:column;transition:transform .22s ease;font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;text-align:left}
+#fn-guide-panel.on-right{right:0;left:auto;border-left:1px solid rgba(255,255,255,.1);box-shadow:-14px 0 34px rgba(0,0,0,.38);transform:translateX(102%)}
+#fn-guide-panel.on-left{left:0;right:auto;border-right:1px solid rgba(255,255,255,.1);box-shadow:14px 0 34px rgba(0,0,0,.38);transform:translateX(-102%)}
 body.fn-guide-open #fn-guide-panel{transform:translateX(0)}
 body.fn-guide-open #fn-guide-tab{opacity:0;pointer-events:none}
-#fn-guide-panel .fg-head{display:flex;align-items:center;gap:8px;padding:13px 14px;border-bottom:1px solid rgba(255,255,255,.08);flex:0 0 auto}
-#fn-guide-panel .fg-head strong{font-size:13px;letter-spacing:.5px;flex:1}
-#fn-guide-panel .fg-head svg{width:16px;height:16px;color:#54dd8c}
-#fn-guide-close{width:28px;height:28px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#dcebe2;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
+#fn-guide-panel .fg-head{display:flex;align-items:center;gap:6px;padding:9px 10px 9px 12px;border-bottom:1px solid rgba(255,255,255,.08);flex:0 0 auto}
+#fn-guide-panel .fg-head strong{font-size:12px;letter-spacing:.5px;flex:1}
+#fn-guide-panel .fg-head svg{width:14px;height:14px;color:#54dd8c}
+#fn-guide-close{width:24px;height:24px;border-radius:7px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.05);color:#dcebe2;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
 #fn-guide-close:hover{background:rgba(255,255,255,.14)}
-#fn-guide-close svg{width:13px;height:13px;color:inherit}
-#fn-guide-panel .fg-body{flex:1;min-height:0;overflow:auto;padding:14px 16px 22px;overscroll-behavior:contain}
-#fn-guide-panel .fg-body::-webkit-scrollbar{width:6px}
+#fn-guide-close svg{width:11px;height:11px;color:inherit}
+#fn-guide-panel .fg-body{flex:1;min-height:0;overflow:auto;padding:10px 12px 16px;overscroll-behavior:contain}
+#fn-guide-panel .fg-body::-webkit-scrollbar{width:5px}
 #fn-guide-panel .fg-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:999px}
-.fg-sec{margin:0 0 16px}
+.fg-sec{margin:0 0 12px}
 .fg-sec:last-child{margin-bottom:0}
-.fg-sec h3{margin:0 0 8px;font-size:12px;font-weight:700;letter-spacing:1px;color:#6fdc9d}
-.fg-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:7px 0;font-size:13px;line-height:1.6;color:#dcebe2}
-.fg-row kbd{display:inline-flex;align-items:center;justify-content:center;min-width:24px;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-bottom-width:2px;font:600 11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#f4faf6;white-space:nowrap}
+.fg-sec h3{margin:0 0 5px;font-size:11px;font-weight:700;letter-spacing:1px;color:#6fdc9d}
+.fg-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;margin:5px 0;font-size:11.5px;line-height:1.55;color:#dcebe2}
+.fg-row kbd{display:inline-flex;align-items:center;justify-content:center;min-width:20px;padding:1px 5px;border-radius:5px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);border-bottom-width:2px;font:600 10px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#f4faf6;white-space:nowrap}
 .fg-row .fg-text{flex:1 1 auto;min-width:0}
-.fg-tip{margin:18px 0 0;padding-top:12px;border-top:1px solid rgba(255,255,255,.08);font-size:11.5px;line-height:1.75;color:#8ba398}
+.fg-tip{margin:14px 0 0;padding-top:10px;border-top:1px solid rgba(255,255,255,.08);font-size:10.5px;line-height:1.7;color:#8ba398}
 </style>
 <button id="fn-guide-tab" type="button" aria-label="展开操作指南" aria-expanded="false" title="操作指南">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/><path d="M8 7.5h8M8 11h5"/></svg>
@@ -363,16 +367,80 @@ body.fn-guide-open #fn-guide-tab{opacity:0;pointer-events:none}
   var panel=document.getElementById('fn-guide-panel');
   var close=document.getElementById('fn-guide-close');
   if(!tab||!panel||!close) return;
+  var KEY='fn-guide-pos';
+  var pos={side:'right',y:0.5};
+  try{
+    var saved=JSON.parse(localStorage.getItem(KEY)||'null');
+    if(saved && (saved.side==='left'||saved.side==='right') && typeof saved.y==='number'){
+      pos.side=saved.side;
+      pos.y=Math.min(1,Math.max(0,saved.y));
+    }
+  }catch(e){}
+  var dragging=false, moved=false, suppressClick=false, startY=0, startTop=0, curTop=0;
+  function tabHeight(){ return tab.offsetHeight || 64; }
+  function layout(){
+    var vh=window.innerHeight||document.documentElement.clientHeight||600;
+    var th=tabHeight();
+    var top=Math.round((vh-th)*pos.y);
+    top=Math.max(4,Math.min(Math.max(4,vh-th-4),top));
+    curTop=top;
+    tab.style.top=top+'px';
+    tab.style.transform='none';
+    tab.classList.toggle('on-left',pos.side==='left');
+    panel.classList.toggle('on-left',pos.side==='left');
+    panel.classList.toggle('on-right',pos.side!=='left');
+  }
+  function save(){
+    try{ localStorage.setItem(KEY,JSON.stringify({side:pos.side,y:pos.y})); }catch(e){}
+  }
   function setOpen(open){
     body.classList.toggle('fn-guide-open',!!open);
     panel.setAttribute('aria-hidden',open?'false':'true');
     tab.setAttribute('aria-expanded',open?'true':'false');
   }
-  tab.addEventListener('click',function(){ setOpen(true); });
+  function endDrag(e){
+    if(!dragging) return;
+    dragging=false;
+    tab.classList.remove('dragging');
+    try{ tab.releasePointerCapture(e.pointerId); }catch(_){}
+    if(!moved){ setOpen(true); return; }
+    suppressClick=true;
+    setTimeout(function(){ suppressClick=false; },0);
+    var vw=window.innerWidth||800;
+    var x=(e && typeof e.clientX==='number') ? e.clientX : null;
+    if(x!==null && window.innerWidth) pos.side = x < vw/2 ? 'left' : 'right';
+    var vh=window.innerHeight||600;
+    pos.y = Math.min(1, Math.max(0, curTop / Math.max(1, vh - tabHeight())));
+    layout();
+    save();
+  }
+  tab.addEventListener('pointerdown',function(e){
+    if(typeof e.button==='number' && e.button!==0) return;
+    dragging=true; moved=false;
+    startY=e.clientY; startTop=curTop;
+    try{ tab.setPointerCapture(e.pointerId); }catch(_){}
+    tab.classList.add('dragging');
+    e.preventDefault();
+  });
+  tab.addEventListener('pointermove',function(e){
+    if(!dragging) return;
+    var dy=e.clientY-startY;
+    if(!moved && Math.abs(dy)>4) moved=true;
+    var vh=window.innerHeight||600;
+    var th=tabHeight();
+    var top=Math.max(4,Math.min(Math.max(4,vh-th-4),startTop+dy));
+    curTop=top;
+    tab.style.top=top+'px';
+  });
+  tab.addEventListener('pointerup',endDrag);
+  tab.addEventListener('pointercancel',endDrag);
+  tab.addEventListener('click',function(){ if(!suppressClick) setOpen(true); });
+  window.addEventListener('resize',layout);
   close.addEventListener('click',function(){ setOpen(false); });
   document.addEventListener('keydown',function(e){
     if(e.key==='Escape' && body.classList.contains('fn-guide-open')){ setOpen(false); e.preventDefault(); e.stopPropagation(); }
   },true);
+  layout();
 })();
 </script>`;
 }

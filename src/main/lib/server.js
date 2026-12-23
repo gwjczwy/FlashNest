@@ -126,8 +126,11 @@ ${guideDrawerAssets(game)}
 function rufflePlayHtml(game, { embed = false } = {}) {
   const swf = `/games/${encodeURIComponent(game.id)}/game.swf`;
   const topbar = embed
-    ? `<div class="floating"><span class="pill"><i></i>FlashNest 离线兼容内核</span><button id="fs" title="全屏">全屏</button></div>`
+    ? ''
     : `<header><div class="brand"><span class="dot"></span>${escapeHtml(game.title)}</div><div class="meta">离线兼容预览 · Ruffle 内核</div></header>`;
+  const stage3dTip = game.stage3d
+    ? `<div id="s3d-tip">这个游戏需要本机 Flash 才能运行，请在「设置 → 启动方式」里切换</div>`
+    : '';
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -148,11 +151,8 @@ function rufflePlayHtml(game, { embed = false } = {}) {
   #loading.hide{opacity:0}
   .spinner{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.14);border-top-color:#43d67c;animation:spin .9s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
-  .floating{position:fixed;top:12px;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:0 14px;z-index:20;pointer-events:none}
-  .pill{display:inline-flex;align-items:center;gap:7px;padding:7px 11px;border-radius:999px;background:rgba(11,18,15,.62);border:1px solid rgba(255,255,255,.12);font-size:12px;color:#dcebe2;backdrop-filter:blur(8px);pointer-events:auto}
-  .pill i{width:6px;height:6px;border-radius:50%;background:#f0b84b}
-  #fs{pointer-events:auto;cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(11,18,15,.62);color:#e9f2ec;border-radius:999px;padding:7px 14px;font-size:12px;backdrop-filter:blur(8px)}
-  #fs:hover{background:rgba(36,52,43,.9)}
+  #s3d-tip{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:30;max-width:86vw;padding:9px 16px;border-radius:999px;background:rgba(17,26,22,.92);border:1px solid rgba(255,255,255,.14);color:#e9f2ec;font-size:12.5px;line-height:1.5;text-align:center;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.35);transition:opacity .6s}
+  #s3d-tip.hide{opacity:0}
   .err{max-width:480px;text-align:center;line-height:1.8;color:#ffd9d9;padding:24px}
 </style>
 </head>
@@ -160,8 +160,9 @@ function rufflePlayHtml(game, { embed = false } = {}) {
 ${topbar}
 <main>
   <div id="stage"></div>
-  <div id="loading"><div class="spinner"></div><span>正在唤醒离线兼容内核…</span></div>
+  <div id="loading"><div class="spinner"></div><span>正在加载游戏…</span></div>
 </main>
+${stage3dTip}
 ${guideDrawerAssets(game)}
 <script src="/ruffle/ruffle.js"></script>
 <script>
@@ -197,13 +198,10 @@ window.RufflePlayer.config = Object.assign({
     }
     setTimeout(function(){ loading.classList.add('hide'); }, 4000);
   } catch (e) {
-    fail('离线兼容内核启动失败：' + (e && e.message ? e.message : e));
+    fail('内置内核启动失败：' + (e && e.message ? e.message : e));
   }
-  var fs = document.getElementById('fs');
-  if(fs) fs.addEventListener('click', function(){
-    var el = stage.querySelector('ruffle-player') || document.documentElement;
-    if (el.requestFullscreen) el.requestFullscreen().catch(function(){ document.documentElement.requestFullscreen().catch(function(){}); });
-  });
+  var tip = document.getElementById('s3d-tip');
+  if (tip) setTimeout(function(){ tip.classList.add('hide'); }, 8000);
 })();
 </script>
 </body>

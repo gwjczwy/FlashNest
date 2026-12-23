@@ -170,6 +170,19 @@ async function main() {
     }
     assert.equal(await win.locator('#modal-root [data-guide]').count(), 0, '默认启动不应弹运行时引导');
     {
+      // 播放页角落不显示任何 FlashNest / 全屏字样；指南标签是小尺寸可拖动把手
+      const chromeInfo = await playWin.evaluate(() => {
+        const t = document.getElementById('fn-guide-tab');
+        const r = t ? t.getBoundingClientRect() : null;
+        return {
+          floating: !!document.querySelector('.floating, #fs, .pill, #s3d-tip'),
+          cornerText: /离线兼容内核|全屏/.test(document.body.innerText || ''),
+          tab: r ? { w: Math.round(r.width), h: Math.round(r.height) } : null,
+        };
+      });
+      assert.equal(chromeInfo.floating, false, '播放页不应显示角落浮层/全屏按钮');
+      assert.equal(chromeInfo.cornerText, false, '播放页不应显示「离线兼容内核 / 全屏」字样');
+      assert.ok(chromeInfo.tab && chromeInfo.tab.w <= 30, '操作指南标签应是小尺寸把手');
       // 操作指南应在游戏窗口内右侧的伸缩框里，而不是独立浮窗
       const heads = await waitFor(async () => {
         const info = await playWin.evaluate(() => {

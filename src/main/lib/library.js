@@ -9,6 +9,7 @@ const { isSwfBuffer, parseSwfHeader } = require('./swf');
 const { CATEGORY_WORDS } = require('./parse/html');
 const { extForResource, sha1 } = require('./h5');
 const { isNoiseSavedGame } = require('./swf-filter');
+const { unwrapSwf } = require('./swf-unwrap');
 
 const MAX_SWF_SIZE = 300 * 1024 * 1024;
 const MAX_COVER_SIZE = 8 * 1024 * 1024;
@@ -97,7 +98,15 @@ class LibraryService {
     const buffer = resolved && resolved.buffer;
     if (!isSwfBuffer(buffer)) throw new AppError('INVALID_SWF', '下载到的文件不是有效的 Flash 游戏');
 
-    const checksum = crypto.createHash('sha1').update(buffer).digest('hex');
+    // 4399 壳 SWF（Pre918Loader / System4399Manager）：拆出内嵌的真实游戏 SWF 再保存，
+    // 否则离线用内置内核播放会一直黑屏。
+    const unwrapped = unwrapSwf(buffer);
+    const payload = unwrapped ? unwrapped.buffer : buffer;
+    const unwrapPatch = unwrapped
+      ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length }
+      : {};
+
+    const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
     if (existing) {
       await this.cleanupNoiseGames(cached.draft && cached.draft.source && cached.draft.source.pageUrl, existing.id);
@@ -105,15 +114,49 @@ class LibraryService {
       return { game: existing, duplicate: true };
     }
 
+    // 同一页面以前保存过壳版本：原地升级成真实游戏，不重复建卡片
+    const pageUrl = cached.draft && cached.draft.source && cached.draft.source.pageUrl;
+    if (unwrapped && pageUrl) {
+      const old = this.store.games.find((g) => g.kind !== 'h5' && g.source && sameGamePage(g.source.pageUrl || g.source.truePage, pageUrl));
+      if (old) {
+        const oldPath = path.join(this.store.gameDir(old.id), old.fileName || 'game.swf');
+        let oldBuffer = null;
+        try {
+          oldBuffer = await fsp.readFile(oldPath);
+        } catch {
+          oldBuffer = null;
+        }
+        if (oldBuffer && unwrapSwf(oldBuffer)) {
+          const oldHeader = parseSwfHeader(payload);
+          await fsp.writeFile(oldPath, payload);
+          const updated = this.store.updateGame(old.id, {
+            size: payload.length,
+            checksum,
+            swfVersion: oldHeader.version,
+            width: oldHeader.width || old.width || 800,
+            height: oldHeader.height || old.height || 600,
+            ...unwrapPatch,
+          });
+          try {
+            await this.store.writeGameMeta(updated);
+          } catch {
+            // 索引已更新，meta 写失败不影响使用
+          }
+          if (token) this.parser.invalidate(token);
+          return { game: updated, duplicate: true };
+        }
+      }
+    }
+
     const baseDraft = cached.draft;
-    const header = parseSwfHeader(buffer);
+    const header = parseSwfHeader(payload);
     const id = makeId();
     const dir = this.store.gameDir(id);
     const tmpDir = path.join(this.store.gamesDir, `.tmp-${id}`);
     await fsp.mkdir(tmpDir, { recursive: true });
 
     try {
-      await fsp.writeFile(path.join(tmpDir, 'game.swf'), buffer);
+      await fsp.writeFile(path.join(tmpDir, 'game.swf'), payload);
 
       let coverFile = null;
       if (baseDraft.coverUrl && /^https?:\/\//i.test(baseDraft.coverUrl)) {
@@ -144,10 +187,11 @@ class LibraryService {
         coverUrl: baseDraft.coverUrl || '',
         coverFile,
         fileName: 'game.swf',
-        size: buffer.length,
+        size: payload.length,
         width: header.width || baseDraft.width || 800,
         height: header.height || baseDraft.height || 600,
         guide: baseDraft.guide || null,
+        ...unwrapPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: baseDraft.loaderChain || [],
@@ -345,18 +389,21 @@ class LibraryService {
     const buffer = await fsp.readFile(filePath);
     if (!isSwfBuffer(buffer)) throw new AppError('INVALID_SWF', '这个文件不是有效的 SWF 游戏（文件头应为 FWS、CWS 或 ZWS）');
 
-    const checksum = crypto.createHash('sha1').update(buffer).digest('hex');
+    const unwrapped = unwrapSwf(buffer);
+    const payload = unwrapped ? unwrapped.buffer : buffer;
+    const unwrapPatch = unwrapped ? { unwrapped: true, stage3d: !!unwrapped.stage3d, shellSize: buffer.length } : {};
+    const checksum = crypto.createHash('sha1').update(payload).digest('hex');
     const existing = this.store.findByChecksum(checksum);
     if (existing) return { game: existing, duplicate: true };
 
-    const header = parseSwfHeader(buffer);
+    const header = parseSwfHeader(payload);
     const baseName = path.basename(filePath).replace(/\.swf$/i, '').replace(/[_]+/g, ' ').trim();
     const id = makeId();
     const dir = this.store.gameDir(id);
     const tmpDir = path.join(this.store.gamesDir, `.tmp-${id}`);
     await fsp.mkdir(tmpDir, { recursive: true });
     try {
-      await fsp.writeFile(path.join(tmpDir, 'game.swf'), buffer);
+      await fsp.writeFile(path.join(tmpDir, 'game.swf'), payload);
       const now = new Date().toISOString();
       const meta = {
         id,
@@ -368,9 +415,10 @@ class LibraryService {
         coverUrl: '',
         coverFile: null,
         fileName: 'game.swf',
-        size: buffer.length,
+        size: payload.length,
         width: header.width || 800,
         height: header.height || 600,
+        ...unwrapPatch,
         swfVersion: header.version,
         checksum,
         loaderChain: [],

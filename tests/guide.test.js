@@ -41,6 +41,9 @@ test('guideDrawerAssets 渲染游戏窗口右侧伸缩框，无说明时返回�
   assert.ok(html.includes('<kbd>W A S D</kbd>'));
   assert.ok(html.includes('躲开&lt;怪物&gt;'));
   assert.ok(html.includes('fn-guide-open'));
+  assert.ok(html.includes('pointerdown'), '指南标签应支持拖动');
+  assert.ok(html.includes('localStorage'), '拖动后的位置应记住');
+  assert.ok(html.includes('on-left'), '拖到左边应自动吸附');
   assert.equal(guideDrawerAssets({ title: '无说明' }), '');
   assert.equal(guideDrawerAssets({ guide: { sections: [{ title: '操作指南', rows: [] }] } }), '');
 });

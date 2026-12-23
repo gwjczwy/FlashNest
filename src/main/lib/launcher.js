@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { BrowserWindow, screen, session, shell } = require('electron');
@@ -10,6 +12,7 @@ const { buildH5Index } = require('./h5');
 const { USER_AGENT, ONLINE_PARTITION } = require('./http');
 const { syncLoginCookies } = require('./login');
 const { extractGuide } = require('./parse/html');
+const { unwrapSwf } = require('./swf-unwrap');
 
 class LauncherService {
   constructor({ store, localServer, http }) {
@@ -201,10 +204,59 @@ class LauncherService {
     return this.lastRuntimes;
   }
 
+  /**
+   * 旧版本保存的 4399 壳 SWF（壳里嵌着真游戏）：播放前自动拆出真实游戏并回写，
+   * 老记录点「开始游戏」就能直接玩，不用用户重新保存。
+   */
+  async ensureUnwrapped(game) {
+    if (!game || game.kind === 'h5' || game.unwrapped) return game;
+    const filePath = path.join(this.store.gameDir(game.id), game.fileName || 'game.swf');
+    let buffer;
+    try {
+      buffer = await fsp.readFile(filePath);
+    } catch {
+      return game;
+    }
+    const unwrapped = unwrapSwf(buffer);
+    if (!unwrapped) return game;
+    const tmp = `${filePath}.unwrap.tmp`;
+    try {
+      await fsp.writeFile(tmp, unwrapped.buffer);
+      await fsp.rename(tmp, filePath);
+    } catch {
+      try {
+        await fsp.unlink(tmp);
+      } catch {
+        // ignore
+      }
+      return game;
+    }
+    const checksum = crypto.createHash('sha1').update(unwrapped.buffer).digest('hex');
+    const updated = this.store.updateGame(game.id, {
+      size: unwrapped.buffer.length,
+      checksum,
+      swfVersion: unwrapped.version || game.swfVersion,
+      width: unwrapped.width || game.width || 800,
+      height: unwrapped.height || game.height || 600,
+      unwrapped: true,
+      stage3d: !!unwrapped.stage3d,
+      shellSize: buffer.length,
+    });
+    try {
+      await this.store.writeGameMeta(updated);
+    } catch {
+      // 索引已更新，meta 写失败不影响使用
+    }
+    return updated;
+  }
+
   async play(id, options = {}) {
-    const game = this.store.getGame(id);
+    let game = this.store.getGame(id);
     if (!game) throw new AppError('NOT_FOUND', '本地库里没有这个游戏');
     if (!game.exists) throw new AppError('FILE_MISSING', '游戏文件不见了，可能被手动移动或删除了');
+
+    // 4399 壳游戏：自动拆壳，播放真实游戏
+    game = await this.ensureUnwrapped(game);
 
     // H5 / HTML5 游戏：本地服务 + 独立播放会话，不需要 Flash 运行时
     if (game.kind === 'h5') {
