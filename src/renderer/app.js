@@ -1200,11 +1200,34 @@
       // 统一改为当前窗口跳转。
       const script = `(() => {
         try {
+          // 4399 等站点用 <base target="_blank"> 或 target="_blank" / window.open 打开游戏，
+          // 在 webview 里会变成新窗口请求（或直接被拦截）而看起来点不动；统一改为当前页跳转。
           document.querySelectorAll('base[target]').forEach((b) => b.setAttribute('target', '_self'));
-          document.querySelectorAll('a[target]').forEach((a) => {
+          const fixTarget = (a) => {
             const t = (a.getAttribute('target') || '').toLowerCase();
             if (t && t !== '_self') a.setAttribute('target', '_self');
-          });
+          };
+          document.querySelectorAll('a[target], area[target]').forEach(fixTarget);
+          document.addEventListener('click', (e) => {
+            const t = e.target;
+            const a = t && t.closest ? t.closest('a[href], area[href]') : null;
+            if (a) fixTarget(a);
+          }, true);
+          if (!window.__flashnestNavPatched) {
+            window.__flashnestNavPatched = true;
+            const go = (u) => {
+              try {
+                const s = typeof u === 'string' ? u : (u && u.href ? u.href : '');
+                if (/^https?:\\/\\//i.test(s)) { location.href = s; return true; }
+              } catch (e) {}
+              return false;
+            };
+            const origOpen = window.open;
+            window.open = function (url) {
+              if (go(url)) return window;
+              try { return origOpen ? origOpen.apply(window, arguments) : null; } catch (e) { return null; }
+            };
+          }
         } catch (e) {}
       })()`;
       try { wv.executeJavaScript(script).catch(() => {}); } catch { /* ignore */ }
