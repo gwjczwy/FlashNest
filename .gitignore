@@ -16,3 +16,6 @@ docs/screenshots/*.tmp.png
 
 # WorkBuddy 工作区记忆/配置
 .workbuddy/
+
+# 第三方参考仓库与编译产物（按 README 自行拉取/编译，不打进 git）
+third_party/

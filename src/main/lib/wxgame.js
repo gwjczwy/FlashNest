@@ -943,6 +943,35 @@ async function downloadEntryCover({ store, http, game, entry, fallbackIconFile }
 }
 
 // ---------------------------------------------------------------------------
+// 已安装游戏的分包完整性：微信本机缓存往往只有主包，app-config 里声明的分包缺失时
+// 引擎会卡在加载 wasmcode/资源分包（黑屏或进度条不动），需要从平台补齐完整包。
+// ---------------------------------------------------------------------------
+function listMissingSubpackages(wxDir) {
+  let config = {};
+  try { config = JSON.parse(fs.readFileSync(path.join(wxDir, 'app-config.json'), 'utf8')); } catch { return []; }
+  const list = Array.isArray(config.subPackages) ? config.subPackages : [];
+  const missing = [];
+  for (const sp of list) {
+    if (!sp) continue;
+    const rawRoot = String(sp.root || (sp.name ? sp.name + '/' : '')).replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!rawRoot) continue;
+    const dir = path.join(wxDir, rawRoot);
+    if (!fs.existsSync(dir)) missing.push(String(sp.name || rawRoot));
+  }
+  return missing;
+}
+
+/** 把从微信平台下载的完整包（主包 + 分包）解包进已安装游戏的 wx 目录（覆盖补全）。 */
+function extractPackagesIntoExistingGame(wxDir, files, appid) {
+  const pkgs = [];
+  for (const file of files || []) {
+    try { pkgs.push({ file, buffer: fs.readFileSync(file) }); } catch { /* 单个包读失败跳过 */ }
+  }
+  if (!pkgs.length) throw new AppError('FILE_MISSING', '没有可解包的小游戏文件');
+  return extractPackagesIntoWxDir(wxDir, pkgs, appid);
+}
+
+// ---------------------------------------------------------------------------
 // 免登录搜索
 // ---------------------------------------------------------------------------
 function gameStatus(appid, ctx) {
@@ -1020,6 +1049,8 @@ module.exports = {
   findPluginPackages,
   installLocalGame,
   installLocalGameAsync,
+  listMissingSubpackages,
+  extractPackagesIntoExistingGame,
   ensureInstalledPlugins,
   scanCachePath,
   saveScanCache,

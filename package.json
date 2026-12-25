@@ -10,7 +10,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node --test tests/swf.test.js tests/html.test.js tests/store.test.js tests/h5.test.js tests/guide.test.js tests/login.test.js tests/sniffer.test.js tests/swf-unwrap.test.js tests/ext-deps.test.js tests/dedupe.test.js tests/wxapkg.test.js tests/wxgame.test.js tests/wxsearch.test.js tests/wxtouch.test.js",
+    "test": "node --test tests/swf.test.js tests/html.test.js tests/store.test.js tests/h5.test.js tests/guide.test.js tests/login.test.js tests/sniffer.test.js tests/swf-unwrap.test.js tests/ext-deps.test.js tests/dedupe.test.js tests/wxapkg.test.js tests/wxgame.test.js tests/wxsearch.test.js tests/wxtouch.test.js tests/wxmock.test.js tests/wxremote.test.js",
     "test:e2e": "node scripts/e2e.js",
     "icons": "node scripts/make-icons.js",
     "screenshots": "node scripts/capture-screenshots.js",
@@ -67,7 +67,13 @@
           ]
         }
       ],
-      "artifactName": "${productName}-${version}-mac-${arch}.${ext}"
+      "artifactName": "${productName}-${version}-mac-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "third_party/wxapkg-cli/vendor/wx-dump/target/release/wx-dump",
+          "to": "bin/wx-dump"
+        }
+      ]
     },
     "dmg": {
       "title": "FlashNest ${version}"

@@ -2077,11 +2077,14 @@
     }
     const iconUrl = item.icon || (item.status === 'local' && (state.wxScan && state.wxScan.games.find((g) => g.appid === item.appid) || {}).icon) || '';
     const isMac = (state.appInfo && state.appInfo.platform) === 'darwin';
+    const hasRemote = !!(state.appInfo && state.appInfo.wxRemote);
     const desc = item.desc || (item.status === 'local'
       ? '本机微信已缓存这个小游戏，可直接添加到本地库离线运行。'
-      : (isMac
-        ? '微信小游戏。点「下载」后会打开微信，请在微信里搜索并打开一次这个游戏，代码包会自动导入本地库里。'
-        : '微信小游戏，点「下载」后会由本机微信拉取代码包并保存到本地库。'));
+      : (hasRemote
+        ? '微信小游戏。点「下载」后在软件内扫码登录微信，直接从微信平台下载代码包到本地库，无需打开微信。'
+        : (isMac
+          ? '微信小游戏。点「下载」后会打开微信，请在微信里搜索并打开一次这个游戏，代码包会自动导入本地库里。'
+          : '微信小游戏，点「下载」后会由本机微信拉取代码包并保存到本地库。')));
     const meta = [item.appid, item.pkgNote || ''].filter(Boolean).join(' · ');
     return `<article class="wx-row wx-result-row">
       ${wxIconHtml(iconUrl, item.name)}
@@ -2231,19 +2234,124 @@
       </div>`, 'wx-wait-modal');
   }
 
+  function openWxLoginModal(name, qrDataUrl) {
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker">${icon('wechat', 12)} 软件内下载</span>
+        <h2 class="modal-title">扫码登录微信</h2>
+        <p class="modal-desc">用手机微信扫描下面的二维码并确认登录。登录只用于从微信平台下载「${escapeHtml(name)}」到本地库，账号信息只保存在本机应用数据目录。</p>
+        <div class="wx-qr-box">
+          ${qrDataUrl
+            ? `<img class="wx-qr-img" src="${qrDataUrl}" alt="微信登录二维码" />`
+            : '<div class="wx-qr-empty">二维码生成中…</div>'}
+        </div>
+        <div class="parse-note">${icon('info', 14)}<span id="wx-login-status">请用手机微信扫码…</span></div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" data-close type="button">取消</button>
+          <button class="btn btn-primary" data-wx-login-refresh type="button">刷新二维码</button>
+        </div>
+      </div>`, 'wx-login-modal');
+  }
+
+  /** 软件内扫码登录：返回 Promise<boolean>，关闭弹窗/取消时返回 false。 */
+  function wxRemoteLoginFlow(name) {
+    return new Promise((resolve) => {
+      let session = '';
+      let expiry = 0;
+      let stopped = false;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const isOpen = () => !!document.querySelector('#modal-root .wx-login-modal');
+      const setStatus = (text) => { const el = $('#wx-login-status'); if (el) el.textContent = text; };
+      const finish = (ok) => {
+        if (stopped) return;
+        stopped = true;
+        resolve(ok);
+      };
+      const begin = async () => {
+        setStatus('正在生成二维码…');
+        let res = null;
+        try { res = await api.wxRemoteLogin(); } catch { res = null; }
+        if (!res || !res.ok) {
+          showToast((res && res.error && res.error.message) || '获取微信登录二维码失败', 'error');
+          return false;
+        }
+        if (res.loggedIn) { finish(true); return true; }
+        session = res.session || '';
+        expiry = Date.now() + (Number(res.expiresIn) || 240) * 1000;
+        openWxLoginModal(name, res.qrDataUrl || '');
+        const refreshBtn = $('#modal-root [data-wx-login-refresh]');
+        if (refreshBtn) refreshBtn.addEventListener('click', () => {
+          if (stopped) return;
+          stopped = true;
+          // 重新开始一轮登录流程（弹窗保持打开，直到新一轮替换二维码）
+          resolve(wxRemoteLoginFlow(name));
+        });
+        return true;
+      };
+      (async () => {
+        let ok = false;
+        try { ok = await begin(); } catch { ok = false; }
+        if (stopped) return;
+        if (!ok || !session) { if (!session) finish(false); return; }
+        while (!stopped) {
+          if (!isOpen()) { finish(false); return; }
+          if (Date.now() > expiry) {
+            setStatus('二维码已过期，请点「刷新二维码」');
+            await wait(800);
+            continue;
+          }
+          let res = null;
+          try { res = await api.wxRemoteLoginPoll(session); } catch { res = null; }
+          if (stopped) return;
+          if (!isOpen()) { finish(false); return; }
+          const status = (res && res.status) || '';
+          if (status === 'confirmed') {
+            setStatus(`登录成功${res.nickName ? '（' + res.nickName + '）' : ''}，正在下载…`);
+            await wait(350);
+            closeModal();
+            finish(true);
+            return;
+          }
+          if (status === 'scanned') setStatus('已扫码，请在手机上确认登录…');
+          else if (status === 'waiting') setStatus('请用手机微信扫码登录（登录后自动开始下载）');
+          else if (status === 'expired' || status === 'cancelled') {
+            setStatus('二维码已过期，请点「刷新二维码」');
+            session = '';
+            finish(false);
+            return;
+          }
+          await wait(500);
+        }
+      })();
+    });
+  }
+
   async function wxDownloadFlow(appid, button) {
     if (!appid || state.wxBusy[appid]) return;
     const item = (state.wxResults || []).find((x) => x.appid === appid)
       || ((state.wxScan && state.wxScan.games) || []).find((g) => g.appid === appid);
     const name = item && item.name ? item.name : '这个小游戏';
     const isMac = (state.appInfo && state.appInfo.platform) === 'darwin';
+    const hasRemote = !!(state.appInfo && state.appInfo.wxRemote);
     state.wxBusy[appid] = true;
-    if (isMac) openWxMacWaitModal(name);
-    else showToast('正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
+    if (!hasRemote && isMac) openWxMacWaitModal(name);
+    else showToast(hasRemote ? '正在从微信平台下载这个小游戏，可能弹出扫码登录…' : '正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
     renderWx();
     try {
       const orientation = item && item.orientation === 'portrait' ? 1 : item && item.orientation === 'landscape' ? 0 : undefined;
-      const res = await api.wxDownload(appid, orientation);
+      const meta = { name, icon: (item && item.icon) || '' };
+      let res = await api.wxDownload(appid, orientation, meta);
+      if (res && !res.ok && res.error && res.error.code === 'WX_LOGIN_REQUIRED' && hasRemote) {
+        closeWxWaitModal();
+        showToast('需要扫码登录微信后下载', 'info');
+        const loggedIn = await wxRemoteLoginFlow(name);
+        if (!loggedIn) {
+          if (state.page === 'wx') renderWx();
+          return;
+        }
+        res = await api.wxDownload(appid, orientation, meta);
+      }
       closeWxWaitModal();
       if (!res || !res.ok) {
         showToast((res && res.error && res.error.message) || '下载小游戏失败', 'error');

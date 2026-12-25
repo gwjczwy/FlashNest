@@ -34,6 +34,16 @@ const RULES = [
   // 飞羊（挪车车达人等）：用登录 code 换 openid / 服务端周数据
   { re: /^https?:\/\/api\.flysheep\.com\/api\/expro\/getopenid/i, res: () => json({ code: 0, errCode: 0, msg: 'ok', success: true, openid: OPENID, unionid: OPENID, data: { openid: OPENID, unionid: OPENID } }) },
   { re: /^https?:\/\/api\.flysheep\.com\//i, res: () => json({ code: 0, errCode: 0, msg: 'ok', success: true, data: {} }) },
+  // 实丰 SF SDK（小兵要战斗等）：开关配置、openid、时间、存档、活动接口；按各接口真实结构返回，避免 SDK 迭代空数据或反复重试
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\/getPlatformInfo4\b/i, res: () => json({ code: 0, msg: 'ok', data: [] }) },
+  // 统计服 app.sfplay.net:8010 的 getOpenId 直接把 data 当字符串（data.startsWith）；游戏服 yuema.* 用的是 data.openid
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\/getOpenId\b/i, res: (u) => (/\/\/app\./.test(u)
+      ? json({ code: 0, errCode: 0, msg: 'ok', openid: OPENID, unionid: OPENID, data: OPENID })
+      : json({ code: 0, errCode: 0, msg: 'ok', openid: OPENID, unionid: OPENID, data: { openid: OPENID, unionid: OPENID } })) },
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\/getTime\b/i, res: () => json({ code: 0, data: Math.floor(Date.now() / 1000) }) },
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\/isholiday\b/i, res: () => json({ code: 0, holiday: 0, type: { week: 1 } }) },
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\/(?:login|loginData)\b/i, res: () => json({ code: 0, msg: 'ok', data: 'flashnest_token', token: 'flashnest_token' }) },
+  { re: /^https?:\/\/[^/]*sfplay\.net(?::\d+)?\//i, res: () => json({ code: 0, errCode: 0, msg: 'ok', message: 'ok', success: true, data: {} }) },
   // 微信云开发 HTTP 访问服务（云函数，如 getOpenID）：离线时直接按本地玩家返回，不依赖外网
   { re: /^https?:\/\/[^/]+\.tencentscf\.com\/.*getopenid/i, res: () => json({
       code: 0, errCode: 0, errcode: 0, errMsg: 'ok', msg: 'ok', success: true,

@@ -20,6 +20,7 @@ const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
 const wxgame = require('./lib/wxgame');
 const wxsearch = require('./lib/wxsearch');
+const wxremote = require('./lib/wxremote');
 const { registerWxTouchIpc } = require('./lib/wxtouch');
 
 const APP_NAME = 'FlashNest';
@@ -223,6 +224,7 @@ function currentState() {
       platform: process.platform,
       dataDir: store.dataDir,
       isDev: !app.isPackaged,
+      wxRemote: wxremote.isAvailable(),
     },
   };
 }
@@ -481,7 +483,55 @@ function registerIpc() {
     }
   });
 
-  wrapHandler('wx:download', async ({ appid, orientation }) => {
+  wrapHandler('wx:remoteAccount', async () => {
+    if (!wxremote.isAvailable()) return { available: false, loggedIn: false, account: null };
+    const status = await wxremote.accountStatus({ dataDir: store.dataDir });
+    return { available: true, ...status };
+  });
+
+  wrapHandler('wx:remoteLogin', async () => {
+    if (!wxremote.isAvailable()) throw new AppError('WX_DUMP_MISSING', '当前版本缺少微信下载组件 wx-dump');
+    const status = await wxremote.accountStatus({ dataDir: store.dataDir });
+    if (status.loggedIn) return { loggedIn: true, account: status.account || null };
+    const qr = await wxremote.beginLogin({ dataDir: store.dataDir });
+    return { loggedIn: false, ...qr };
+  });
+
+  wrapHandler('wx:remoteLoginPoll', async ({ session }) => {
+    return await wxremote.checkLogin(session, { dataDir: store.dataDir, wait: 1 });
+  });
+
+  /** 把 wx-dump 从微信平台下载的 *.wxapkg 解包入库（走 worker，不卡界面）。 */
+  async function installRemoteDownload(id, dl, meta = {}) {
+    const catalog = wxCatalog();
+    const entry = catalog.get(id) || {};
+    let info = null;
+    try { info = await wxgame.fetchAppInfo(id, http); } catch { info = null; }
+    const name = (meta && meta.name) || (info && info.app_name) || entry.name || '微信小游戏';
+    const desc = (meta && meta.desc) || (info && info.desc) || entry.desc || '';
+    const icon = (meta && meta.icon) || (info && info.app_icon) || entry.icon || '';
+    const orientation = (info && info.orientation) || (meta && meta.orientation) || '';
+    const item = {
+      appid: id,
+      version: dl.version ? String(dl.version) : '',
+      name,
+      desc,
+      icon,
+      orientation,
+      pkgFiles: dl.files,
+      root: '',
+      usrDir: '',
+      iconFile: '',
+    };
+    const map = new Map([[id, { ...entry, appid: id, name, desc, icon }]]);
+    const result = await wxgame.installLocalGameAsync({ store, catalog: map, item });
+    try {
+      await wxgame.downloadEntryCover({ store, http, game: result.game, entry: { icon }, fallbackIconFile: '' });
+    } catch { /* 封面失败不影响游戏 */ }
+    return result;
+  }
+
+  wrapHandler('wx:download', async ({ appid, orientation, name: itemName, icon: itemIcon }) => {
     if (typeof appid !== 'string' || !/^wx[0-9a-f]{16}$/i.test(appid)) {
       throw new AppError('INVALID_INPUT', '缺少正确的小游戏 appid');
     }
@@ -497,6 +547,36 @@ function registerIpc() {
     const cached = wxgame.loadScanCache(store.dataDir);
     let item = cached && Array.isArray(cached.games) ? cached.games.find((g) => g.appid === id) : null;
     if (!item) item = scanOnce().games.find((g) => g.appid === id) || null;
+    let remoteFailure = null;
+    // 优先走 wx-dump：软件内扫码登录后直接从微信平台下载完整的主包 + 全部分包，不必打开微信
+    if (wxremote.isAvailable()) {
+      const status = await wxremote.accountStatus({ dataDir: store.dataDir });
+      if (status.loggedIn) {
+        let dl = null;
+        try {
+          dl = await wxremote.downloadPackages(id, {
+            dataDir: store.dataDir,
+            outDir: path.join(store.dataDir, 'wx-downloads', id),
+          });
+        } catch (error) {
+          if (error instanceof AppError && error.code === 'WX_LOGIN_REQUIRED') throw error;
+          remoteFailure = error instanceof AppError ? error : null;
+        }
+        if (dl) {
+          const meta = {
+            name: itemName || (item && item.name) || '',
+            icon: itemIcon || (item && item.icon) || '',
+            orientation: orientation === 1 || orientation === '1' ? 'portrait' : orientation === 0 || orientation === '0' ? 'landscape' : '',
+          };
+          const result = await installRemoteDownload(id, dl, meta);
+          return { ...result, source: 'remote', state: currentState() };
+        }
+        // 平台下载失败且本机缓存也没有包：直接返回平台失败原因，不再空等
+        if (!item) throw remoteFailure || new AppError('WX_DOWNLOAD_FAILED', '微信平台没有返回这个游戏的安装包');
+      } else if (!item) {
+        throw new AppError('WX_LOGIN_REQUIRED', '需要先扫码登录微信账号，登录后会自动下载这个小游戏');
+      }
+    }
     if (!item && process.platform === 'darwin') {
       // macOS 版微信没有注册 WechatGameCenter 协议（那是 Windows 微信游戏中心的启动协议），
       // 无法从外部直接拉起小游戏；改为把微信切到前台，由用户在微信里打开一次这个游戏，

@@ -908,17 +908,14 @@
   }
 
   // ---------------------------------------------------------------------------
-  // 键盘映射：方向键 / WASD → 屏幕中心的虚拟摇杆（8 方向「按住并拖动」）
-  // 手机小游戏普遍只处理触摸，PC 上用键盘映射成「按住中心并朝某方向持续拖动」即可控制人物移动。
-  //
-  // 优先走「真实触摸注入」：播放窗口的预加载脚本暴露 window.__wxplayInput，摇杆把 start/move/end
-  // 发给主进程，主进程用 DevTools 协议 Input.dispatchTouchEvent 注入浏览器原生触摸事件
-  // （isTrusted=true，和手指触摸走完全相同的输入管线，Unity 等引擎才会当成长按拖动持续行走）。
-  // 页面脚本自己合成的触摸（只走 wx.onTouch* 的兜底通道）在部分 Unity 小游戏里只会转个向、
-  // 迈两步就停，因此只在预加载不存在或调试通道不可用时兜底。
-  // 按住期间每 60ms 持续发送 touchmove（在 1R 与 0.82R 间小幅抖动，方向不变），
-  // 有些小游戏只有持续收到 touchmove 才会一直走。
-  // 游戏自身监听的键盘事件（keydown/keyup）不受影响，照常透传。
+  // 键盘映射：方向键 / WASD → 屏幕中心的虚拟摇杆（8 方向手势，大道至简）
+  // 手机小游戏只处理触摸，PC 上把方向键映射成最自然的一次手指手势：
+  //   手指按在屏幕中心 → 朝对应方向拖动一小段（四斜向按 45° 归一化）→ 停在原地按住 → 松开抬手。
+  // 按住期间每隔 90ms 在「同一个点」重发 touchmove（不抖动、不改变方向），
+  // 既满足位置型摇杆（相对按下的位移恒定），也满足拖动型操作（增量稳定、零位移不改变方向）。
+  // 优先走真实触摸注入（预加载脚本 window.__wxplayInput → 主进程 DevTools Input.dispatchTouchEvent，
+  // isTrusted=true，与真手指走同一输入管线）；预加载不可用时才退回页面内合成触摸兜底。
+  // 游戏自身监听的键盘事件照常透传。
   // ---------------------------------------------------------------------------
   const KEYJOY_BITS = {
     ArrowUp: 1, ArrowDown: 2, ArrowLeft: 4, ArrowRight: 8,
@@ -927,21 +924,13 @@
   function bindKeyJoystick() {
     let mask = 0;
     let active = false;
-    let mode = 'hub'; // 本次按住使用的通道：'native' = 主进程注入真实触摸；'hub' = 页面内合成兜底
+    let mode = 'hub'; // 'native' = 主进程注入真实触摸；'hub' = 页面内合成兜底
     let ox = 0, oy = 0, tx = 0, ty = 0;
-    let dirX = 0, dirY = 0;
-    let radius = 36;
-    let far = true;
     let timer = 0;
-    let useNative = false;
+    const useNative = !!(W.__wxplayInput && typeof W.__wxplayInput.probe === 'function'); // 只检查预加载是否存在，实际注入由主进程校验
+    const bridge = useNative ? W.__wxplayInput : null;
     const TOUCH_ID = 1;
-    const TICK_MS = 60;
-    const bridge = W.__wxplayInput && typeof W.__wxplayInput.touch === 'function' ? W.__wxplayInput : null;
-    if (bridge && typeof bridge.probe === 'function') {
-      try {
-        Promise.resolve(bridge.probe()).then((ok) => { useNative = !!ok; }).catch(() => {});
-      } catch (e) { /* ignore */ }
-    }
+    const KEEP_MS = 90;
     const mkTouch = (x, y) => ({ identifier: TOUCH_ID, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, force: 1 });
     const hubFire = (type, x, y) => {
       const t = mkTouch(x, y);
@@ -957,49 +946,37 @@
       }
       hubFire(type, x, y);
     };
-    const place = (scale) => {
+    const place = () => {
       const w = Math.max(1, W.innerWidth);
       const h = Math.max(1, W.innerHeight);
-      radius = Math.max(36, Math.round(Math.min(w, h) * 0.16));
-      dirX = (mask & 8 ? 1 : 0) - (mask & 4 ? 1 : 0);
-      dirY = (mask & 2 ? 1 : 0) - (mask & 1 ? 1 : 0);
-      if (dirX && dirY) { dirX *= Math.SQRT1_2; dirY *= Math.SQRT1_2; }
+      const radius = Math.max(36, Math.round(Math.min(w, h) * 0.16));
+      let dx = (mask & 8 ? 1 : 0) - (mask & 4 ? 1 : 0);
+      let dy = (mask & 2 ? 1 : 0) - (mask & 1 ? 1 : 0);
+      if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; } // 斜向 45°，长度保持 radius
       ox = Math.round(w * 0.5);
       oy = Math.round(h * 0.5);
-      tx = Math.round(ox + dirX * radius * scale);
-      ty = Math.round(oy + dirY * radius * scale);
+      tx = Math.round(ox + dx * radius);
+      ty = Math.round(oy + dy * radius);
     };
-    const stopLoop = () => {
-      if (timer) { clearInterval(timer); timer = 0; }
-    };
-    const tick = () => {
-      if (!mask) return;
-      far = !far;
-      place(far ? 1 : 0.82);
-      emit('move', tx, ty);
-    };
+    const stopLoop = () => { if (timer) { clearInterval(timer); timer = 0; } };
+    const tick = () => { if (mask) emit('move', tx, ty); };
     const sync = () => {
       if (!mask) {
         stopLoop();
-        if (active) {
-          active = false;
-          emit('end', tx, ty);
-          mode = 'hub';
-        }
+        if (active) { active = false; emit('end', tx, ty); mode = 'hub'; }
         return;
       }
-      place(1);
-      far = true;
+      place();
       if (!active) {
         active = true;
-        mode = (bridge && useNative) ? 'native' : 'hub';
-        emit('start', ox, oy);
-        emit('move', tx, ty);
+        mode = useNative ? 'native' : 'hub';
+        emit('start', ox, oy); // 手指按在屏幕中心
+        emit('move', Math.round(ox + (tx - ox) * 0.5), Math.round(oy + (ty - oy) * 0.5)); // 拖出一半
+        emit('move', tx, ty); // 拖到方向点停住
         stopLoop();
-        timer = setInterval(tick, TICK_MS);
+        timer = setInterval(tick, KEEP_MS); // 原地保持
       } else {
-        // 方向变化（加按/松开另一个方向键）：立刻更新到新方向，随后继续周期拖动
-        emit('move', tx, ty);
+        emit('move', tx, ty); // 加按/松开方向键：手势拖到新方向点
       }
     };
     W.addEventListener('keydown', (e) => {

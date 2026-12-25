@@ -1,7 +1,7 @@
 'use strict';
 
 // 小游戏上报 / 统计 / 登录 / 配置类接口域名：统一交给本地假后端快速应答
-const WX_MOCK_HOST_RE = /(^|\.)(datanexus\.qq\.com|gravity-engine\.com|flysheep\.com|tencentscf\.com|cdp\.cloud\.unity\.cn|umeng\.com|growingio\.com|thinkingdata\.cn|gameanalytics\.com)$/i;
+const WX_MOCK_HOST_RE = /(^|\.)(datanexus\.qq\.com|gravity-engine\.com|flysheep\.com|sfplay\.net|tencentscf\.com|cdp\.cloud\.unity\.cn|umeng\.com|growingio\.com|thinkingdata\.cn|gameanalytics\.com)$/i;
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -19,6 +19,7 @@ const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
 const { detectExternalDeps, resolveExternalSwf, emptySwf } = require('./ext-deps');
 const { parseSwfHeader } = require('./swf');
 const wxgame = require('./wxgame');
+const wxremote = require('./wxremote');
 
 class LauncherService {
   constructor({ store, localServer, http }) {
@@ -656,6 +657,24 @@ class LauncherService {
       const repaired = await wxgame.ensureInstalledPlugins(this.store, game);
       if (repaired) game = repaired;
     } catch { /* 插件补齐失败仍尝试启动 */ }
+    // 本机微信缓存常常只有主包（没打开过的章节/分包不会下载），缺分包的小游戏会卡在加载或黑屏：
+    // 若已用 wx-dump 扫码登录过，启动前自动从微信平台补齐主包 + 全部分包再启动。
+    try {
+      const wxDir = path.join(this.store.gameDir(game.id), 'wx');
+      const missing = wxgame.listMissingSubpackages(wxDir);
+      if (missing.length && game.appid && wxremote.isAvailable()) {
+        const status = await wxremote.accountStatus({ dataDir: this.store.dataDir });
+        if (status.loggedIn) {
+          const dl = await wxremote.downloadPackages(game.appid, {
+            dataDir: this.store.dataDir,
+            outDir: path.join(this.store.dataDir, 'wx-downloads', game.appid),
+          });
+          wxgame.extractPackagesIntoExistingGame(wxDir, dl.files, game.appid);
+        }
+      }
+    } catch (error) {
+      console.warn('[wxplay] 补齐分包失败:', error && error.message ? error.message : error);
+    }
     const key = 'wxplay:' + game.id;
     const existing = this.playWindows.get(key);
     if (existing && !existing.isDestroyed()) {
