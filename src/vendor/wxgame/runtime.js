@@ -98,8 +98,11 @@
     else if (req.charAt(0) === '.') base = normalize(dirname(from) + '/' + req);
     else base = normalize(req);
     const candidates = [base];
-    // 非相对路径：如果当前模块在分包里，优先尝试分包内同名模块（Cocos 构建产物会这样写）
+    // 非相对路径：插件包内部（__plugin__/<provider>/...）按包里绝对路径解析（其 define 的 id 都带 __plugin__/<provider>/ 前缀）
     if (req.charAt(0) !== '.' && req.charAt(0) !== '/' && from) {
+      const pm = /^(__plugin__\/[^/]+)\//.exec(from);
+      if (pm) candidates.unshift(pm[1] + '/' + base);
+      // 如果当前模块在分包里，优先尝试分包内同名模块（Cocos 构建产物会这样写）
       const sp = subpackageFor(from);
       if (sp) candidates.push(normalize(sp + '/' + req));
     }
@@ -171,30 +174,51 @@
 
   const pluginLoaded = new Set();
   const pluginStates = {}; // provider -> 'pending' | 'ok' | 'failed'
-  /** 在入口游戏脚本之前按顺序预加载所有声明的引擎插件（动态脚本 async=false 保证按插入顺序执行） */
-  function preloadPlugins(cb) {
-    const providers = [];
-    for (const info of Object.values(config.gamePlugins || {})) {
-      if (info && info.provider && !providers.includes(info.provider)) providers.push(info.provider);
+  function makePluginEnv(options) {
+    const ce = Object.assign({}, (options && options.customEnv) || {});
+    if (!ce.wx) ce.wx = W.wx;
+    if (!ce.canvas) ce.canvas = W.canvas || (W.GameGlobal && W.GameGlobal.canvas) || document.getElementById('wx-canvas');
+    if (!ce.document) ce.document = (W.GameGlobal && W.GameGlobal.document) || document;
+    if (!ce.events) {
+      ce.events = (W.GameGlobal && W.GameGlobal.events) || {
+        on() {}, off() {}, emit() {}, trigger() {}, addEventListener() {}, removeEventListener() {},
+      };
     }
-    if (providers.length === 0) { cb(); return; }
-    let pending = providers.length;
-    let finished = false;
-    const finishOne = (p, state) => {
-      if (pluginStates[p] === 'ok' || pluginStates[p] === 'failed') return;
-      pluginStates[p] = state;
-      if (state === 'ok') pluginLoaded.add(p);
-      pending--;
-      if (pending <= 0 && !finished) { finished = true; cb(); }
+    return {
+      instanceId: 'flashnest-' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
+      customEnv: ce,
+      // 插件里的上报 / 联网请求：离线运行时直接按成功空结果返回，不阻塞启动
+      gameTransfer(req) {
+        return Promise.resolve({ req_path: (req && req.req_path) || '', rsp_list: [], data: {} });
+      },
+      reportKeyValue() {},
+      setFileSpaceStatistics() {},
+      getPrivateFileSystemManager() { return W.wx.getFileSystemManager(); },
+      getWxCommonFont() { return ''; },
     };
-    for (const p of providers) {
-      pluginStates[p] = 'pending';
-      const s = nativeCreateElement('script');
-      s.src = ROOT + '/__plugin__/' + p + '/plugin.js';
-      s.async = false;
-      s.onload = () => finishOne(p, 'ok');
-      s.onerror = () => finishOne(p, 'failed');
-      headEl.appendChild(s);
+  }
+  /** 按需同步加载引擎插件：和微信一致，插件在 requirePlugin(alias, options) 调用时才求值，
+   *  求值前把 pluginEnv（含 customEnv）放到全局，插件代码会据此走「小游戏插件」分支并拿到宿主注入的 wx/canvas 等。 */
+  function ensurePluginLoaded(provider, options) {
+    if (pluginStates[provider] === 'ok') {
+      if (options && options.customEnv && W.pluginEnv) Object.assign(W.pluginEnv.customEnv, options.customEnv);
+      return true;
+    }
+    if (pluginStates[provider] === 'failed') return false;
+    if (!W.pluginEnv) W.pluginEnv = makePluginEnv(options);
+    else if (options && options.customEnv) Object.assign(W.pluginEnv.customEnv, options.customEnv);
+    const label = '__plugin__/' + provider + '/plugin.js';
+    const code = fetchSync(ROOT + '/' + label);
+    if (code === null) { pluginStates[provider] = 'failed'; return false; }
+    try {
+      loadScriptByText(code, label);
+      pluginStates[provider] = 'ok';
+      pluginLoaded.add(provider);
+      return true;
+    } catch (e) {
+      pluginStates[provider] = 'failed';
+      logErr('plugin eval failed', provider, e && e.message ? e.message : e);
+      return false;
     }
   }
   function makePluginStub(alias) {
@@ -224,9 +248,8 @@
     if (!provider) return makePluginStub(name);
     if (name === 'MinigameLoading') return makePluginStub(name); // 加载过场动画直接跳过
     const ownKey = '__plugin__/' + provider;
-    if (pluginStates[provider] !== 'ok') {
-      // 正常情况下插件已在入口脚本之前预加载完成；缺失时退化为空壳，游戏仍可尝试启动
-      if (pluginStates[provider] !== 'pending') logErr('plugin code missing:', provider, '(游戏会继续尝试运行)');
+    if (!ensurePluginLoaded(provider, options)) {
+      logErr('plugin code missing:', provider, '(游戏会继续尝试运行)');
       return makePluginStub(name);
     }
     try {
@@ -303,17 +326,14 @@
       } catch (e) { logErr('bad app-config.json', e); }
     }
     W.__WXGAME__.config = config;
-    if (CFG.debug) console.log('[wxgame] boot: preloading plugins');
-    preloadPlugins(() => {
-      // 入口文件作为脚本加载（文件末尾会有 require("game.js") 启动游戏）
-      if (CFG.debug) console.log('[wxgame] boot: plugins ready, loading entry');
-      const s = nativeCreateElement('script');
-      s.src = ROOT + '/game.js';
-      s.async = false;
-      s.onload = () => { if (CFG.debug) console.log('[wxgame] boot: entry script loaded'); };
-      s.onerror = () => showFatal('无法加载游戏入口文件 game.js');
-      headEl.appendChild(s);
-    });
+    // 入口文件作为脚本加载（文件末尾会有 require("game.js") 启动游戏）；引擎插件在 requirePlugin 时按需加载
+    if (CFG.debug) console.log('[wxgame] boot: loading entry');
+    const s = nativeCreateElement('script');
+    s.src = ROOT + '/game.js';
+    s.async = false;
+    s.onload = () => { if (CFG.debug) console.log('[wxgame] boot: entry script loaded'); };
+    s.onerror = () => showFatal('无法加载游戏入口文件 game.js');
+    headEl.appendChild(s);
   }
 
   W.__WXGAME_RUNTIME__ = { start, requirePlugin, loadSubpackage, modules, cache };

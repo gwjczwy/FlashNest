@@ -28,9 +28,10 @@ contextBridge.exposeInMainWorld('flashnest', {
   sniffSetContext: (context) => invoke('sniff:context', context),
 
   wxScan: () => invoke('wx:scan'),
+  wxScanCached: () => invoke('wx:scanCached'),
   wxAdd: (appid) => invoke('wx:add', { appid }),
   wxSearch: (query) => invoke('wx:search', { query }),
-  wxDownload: (appid) => invoke('wx:download', { appid }),
+  wxDownload: (appid, orientation) => invoke('wx:download', { appid, orientation }),
   onSniffFound: (callback) => {
     const listener = (_event, item) => callback(item);
     ipcRenderer.on('sniff:found', listener);

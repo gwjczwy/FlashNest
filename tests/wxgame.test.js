@@ -263,3 +263,69 @@ test('内置免登录目录包含公开小游戏信息', () => {
   assert.ok(tiao.pkgUrl);
   assert.equal(tiao.name, '跳一跳');
 });
+
+test('微信 4.x 插件包在 packages/<provider>/<版本>，异步安装会拷贝引擎插件到 __plugin__', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxplug-'));
+  const applet = path.join(base, 'applet');
+  const appid = 'wx7eff530bd5794fc3';
+  const provider = 'wxe5a48f1ed5f544b7';
+  const dataDir = path.join(base, 'data');
+  try {
+    const verDir = path.join(applet, 'packages', appid, '88');
+    fs.mkdirSync(verDir, { recursive: true });
+    fs.writeFileSync(path.join(verDir, '__WITHOUT_MULTI_PLUGINCODE__.wxapkg'), buildWxapkg([
+      ['game.js', 'require("./main.js")'],
+      ['app-config.json', JSON.stringify({
+        deviceOrientation: 'portrait',
+        subPackages: [{ name: 'data-package', root: '/data-package/' }],
+        gamePlugins: { UnityPlugin: { version: '1.2.83', provider } },
+      })],
+    ]));
+    // 4.x 真实布局：packages/<provider>/<版本>/__PLUGINCODE__.wxapkg
+    const plugDir = path.join(applet, 'packages', provider, '337');
+    fs.mkdirSync(plugDir, { recursive: true });
+    fs.writeFileSync(path.join(plugDir, '__PLUGINCODE__.wxapkg'), buildWxapkg([
+      ['plugin.js', 'define("__plugin__/' + provider + '", function(){});'],
+      ['plugin.json', '{}'],
+    ]));
+    const usrDir = path.join(applet, 'local', appid, 'usr');
+    fs.mkdirSync(path.join(usrDir, 'gamecaches'), { recursive: true });
+    fs.writeFileSync(path.join(usrDir, 'gamecaches', 'cacheList.json'), '{}');
+
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [applet] });
+    assert.equal(scan.games.length, 1);
+    const item = scan.games[0];
+    assert.deepEqual(item.plugins, [provider]);
+    assert.ok(item.pluginPackages[provider].file.includes(path.join(provider, '337', '__PLUGINCODE__.wxapkg')));
+
+    // 扫描缓存读写
+    wxgame.saveScanCache(dataDir, scan);
+    const cached = wxgame.loadScanCache(dataDir);
+    assert.ok(cached);
+    assert.equal(cached.games.length, 1);
+
+    const store = new Store(dataDir);
+    store.init();
+    const res = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item });
+    assert.equal(res.duplicate, false);
+    assert.equal(res.game.kind, 'wxgame');
+    const pluginFile = path.join(store.gameDir(res.game.id), 'wx', '__plugin__', provider, 'plugin.js');
+    assert.ok(fs.existsSync(pluginFile), 'async install should copy engine plugin');
+    const record = store.getGame(res.game.id);
+    assert.ok(record.plugins.includes(provider));
+    assert.deepEqual(record.missingPlugins, []);
+
+    // 插件丢失时 ensureInstalledPlugins 自动从微信缓存补齐
+    fs.rmSync(path.join(store.gameDir(res.game.id), 'wx', '__plugin__'), { recursive: true, force: true });
+    const repaired = await wxgame.ensureInstalledPlugins(store, store.updateGame(res.game.id, { plugins: [], missingPlugins: [provider], appId: appid, root: applet }), { roots: [applet] });
+    assert.ok(fs.existsSync(pluginFile), 'ensureInstalledPlugins should restore plugin');
+    assert.ok(repaired.plugins.includes(provider));
+
+    // 包文件被清理后缓存自动剔除失效项
+    fs.rmSync(path.join(verDir, '__WITHOUT_MULTI_PLUGINCODE__.wxapkg'));
+    const cached2 = wxgame.loadScanCache(dataDir);
+    assert.equal(cached2.games.length, 0);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

@@ -49,6 +49,19 @@ function wxInstalledMap() {
   return map;
 }
 
+function wxDecorateScan(scan) {
+  const installed = wxInstalledMap();
+  return {
+    ...scan,
+    games: (scan.games || []).map((g) => {
+      const have = installed.get(g.appid);
+      return { ...g, installed: !!have, installedId: have ? have.id : '' };
+    }),
+    wxInstalled: Array.from(installed.keys()),
+  };
+}
+
+/** 全量重新扫描本机微信缓存（只在用户点「一键扫描 / 重新扫描」时调用）。 */
 async function wxLocalScan() {
   const catalog = wxCatalog();
   const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
@@ -56,14 +69,14 @@ async function wxLocalScan() {
   try {
     await wxgame.enrichLocalGames(scan.games, { dataDir: store.dataDir, http });
   } catch { /* ignore */ }
-  const installed = wxInstalledMap();
-  return {
-    ...scan,
-    games: scan.games.map((g) => {
-      const have = installed.get(g.appid);
-      return { ...g, installed: !!have, installedId: have ? have.id : '' };
-    }),
-  };
+  wxgame.saveScanCache(store.dataDir, scan);
+  return wxDecorateScan(scan);
+}
+
+/** 读取上次扫描缓存：进入微信页 / 搜索时直接用，不再全量扫描（避免卡顿）。 */
+function wxCachedScan() {
+  const cached = wxgame.loadScanCache(store.dataDir);
+  return cached ? wxDecorateScan(cached) : null;
 }
 
 function resolveDataDir() {
@@ -390,29 +403,44 @@ function registerIpc() {
   }
 
   wrapHandler('wx:scan', async () => {
-    const scan = await wxLocalScan();
-    return { ...scan, wxInstalled: Array.from(wxInstalledMap().keys()) };
+    return await wxLocalScan();
+  });
+
+  wrapHandler('wx:scanCached', async () => {
+    const cached = wxCachedScan();
+    if (cached) return { ...cached, fromCache: true };
+    return await wxLocalScan();
   });
 
   wrapHandler('wx:add', async ({ appid }) => {
     if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
     const catalog = wxCatalog();
-    const scan = await wxLocalScan();
-    const item = scan.games.find((g) => g.appid === appid);
+    const cached = wxgame.loadScanCache(store.dataDir);
+    let item = cached && Array.isArray(cached.games) ? cached.games.find((g) => g.appid === appid) : null;
+    if (!item) {
+      // 缓存里没有：只检查这一个 appid，不重扫整个微信缓存
+      const fresh = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir, appid });
+      item = fresh.games.find((g) => g.appid === appid) || null;
+      if (item) {
+        try { await wxgame.enrichLocalGames([item], { dataDir: store.dataDir, http }); } catch { /* ignore */ }
+      }
+    }
     if (!item) throw new AppError('NOT_FOUND', '本机微信缓存里找不到这个小游戏，可能已被清理，请重新扫描');
-    const result = wxgame.installLocalGame({ store, catalog, item });
+    // 解包/复制放到 worker 线程，避免界面卡死
+    const result = await wxgame.installLocalGameAsync({ store, catalog, item });
     return { ...result, state: currentState() };
   });
 
   wrapHandler('wx:search', async ({ query }) => {
     const q = String(query || '').trim();
     const catalog = wxCatalog();
-    const scan = await wxLocalScan();
-    const localByAppid = new Map(scan.games.map((g) => [g.appid, g]));
+    // 搜索路径不扫描磁盘：本机状态直接读上次扫描缓存
+    const cached = wxgame.loadScanCache(store.dataDir);
+    const localByAppid = new Map((cached && Array.isArray(cached.games) ? cached.games : []).map((g) => [g.appid, g]));
     const ctx = { games: store.getGames(), localByAppid };
     if (!q) return { query: '', total: 0, results: [], source: 'wechat' };
     try {
-      // 微信游戏中心官方接口实时搜索（先匿名；接口要求登录时才用本机微信会话，已限频）
+      // 微信游戏中心官方接口实时搜索（带本机微信会话参数，已限频）
       const remote = await wxsearch.searchGames(q, { http, dataDir: store.dataDir, limit: 15 });
       const results = remote.results.map((r) => {
         const st = wxStatusFor(r.appid, ctx);
@@ -423,7 +451,7 @@ function registerIpc() {
           appid: r.appid,
         };
       });
-      return { query: q, total: results.length, results, source: 'wechat', anonymous: !!remote.anonymous };
+      return { query: q, total: results.length, results, source: 'wechat' };
     } catch (error) {
       // 搜索会话不可用时回退到本机/内置目录，并说明原因
       const fallback = wxgame.searchWxGames(q, { catalog, localByAppid, games: ctx.games });
@@ -436,43 +464,59 @@ function registerIpc() {
     }
   });
 
-  wrapHandler('wx:download', async ({ appid }) => {
+  wrapHandler('wx:download', async ({ appid, orientation }) => {
     if (typeof appid !== 'string' || !/^wx[0-9a-f]{16}$/i.test(appid)) {
       throw new AppError('INVALID_INPUT', '缺少正确的小游戏 appid');
     }
+    const id = appid.toLowerCase();
     const catalog = wxCatalog();
-    const existing = wxgame.findExistingGame(store, appid);
+    const existing = wxgame.findExistingGame(store, id);
     if (existing && fs.existsSync(path.join(store.gameDir(existing.id), 'wx', 'game.js'))) {
       return { game: existing, duplicate: true, state: currentState() };
     }
-    const scanOnce = () => wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
-    let item = scanOnce().games.find((g) => g.appid === appid);
+    const scanOnce = () => {
+      try { return wxgame.scanLocalGames({ catalog, dataDir: store.dataDir, appid: id }); } catch { return { games: [] }; }
+    };
+    const cached = wxgame.loadScanCache(store.dataDir);
+    let item = cached && Array.isArray(cached.games) ? cached.games.find((g) => g.appid === id) : null;
+    if (!item) item = scanOnce().games.find((g) => g.appid === id) || null;
     if (!item) {
-      // 通过微信官方 URL 协议让本机微信打开一次该小游戏（和用户手动在微信里点开一样），
-      // 微信会自行把代码包下载到 radium 缓存；只触发一次，不自动重试。
-      const launchUrl = wxsearch.buildLaunchUrl(appid);
+      // 用 PC 微信游戏中心自己的协议让本机微信打开一次该小游戏（官方 H5 点「开始游戏」同款），
+      // 微信客户端会自行下载代码包到 radium 缓存；只由用户点击触发一次，不自动重试。
+      let orient = orientation === 1 || orientation === '1' ? 1 : orientation === 0 || orientation === '0' ? 0 : -1;
+      if (orient < 0) {
+        const infoCache = wxgame.loadAppInfoCache(store.dataDir)[id];
+        const known = infoCache && infoCache.orientation;
+        if (known) orient = known === 'portrait' ? 1 : 0;
+      }
+      if (orient < 0) {
+        try {
+          const info = await wxgame.fetchAppInfo(id, http);
+          if (info && info.orientation) orient = info.orientation === 'portrait' ? 1 : 0;
+        } catch { /* 查不到就按横屏参数尝试 */ }
+      }
+      const launchUrl = wxsearch.buildLaunchUrl(id, orient === 1 ? 1 : 0);
       try {
         await shell.openExternal(launchUrl);
       } catch {
         throw new AppError('WX_LAUNCH_FAILED', '无法调起本机微信，请确认已安装并登录微信');
       }
-      const deadline = Date.now() + 28000;
+      const deadline = Date.now() + 30000;
       while (Date.now() < deadline) {
-        await sleep(1200);
-        const again = scanOnce();
-        item = again.games.find((g) => g.appid === appid);
+        await sleep(1000);
+        item = scanOnce().games.find((g) => g.appid === id) || null;
         if (item) break;
       }
     }
     if (!item) {
-      throw new AppError('WX_DOWNLOAD_TIMEOUT', '微信没有返回这个游戏的安装包（可能该游戏已下架、电脑端不支持，或微信未登录）。可以先在微信里打开一次这个游戏，再回来一键扫描');
+      throw new AppError('WX_DOWNLOAD_TIMEOUT', '微信没有返回这个游戏的安装包（可能该游戏已下架、电脑端不支持，或微信未登录）。可以先在微信里打开一次这个游戏，再回来重新扫描');
     }
     // 用微信官方资料接口补全名称 / 图标后再入库
     try {
       await wxgame.enrichLocalGames([item], { dataDir: store.dataDir, http });
     } catch { /* ignore */ }
-    const entry = catalog.get(appid) || {};
-    const result = wxgame.installLocalGame({ store, catalog: new Map([[appid, { ...entry, appid }]]), item });
+    const entry = catalog.get(id) || {};
+    const result = await wxgame.installLocalGameAsync({ store, catalog: new Map([[id, { ...entry, appid: id }]]), item });
     try {
       const iconUrl = /^https?:/i.test(item.icon || '') ? item.icon : (entry.icon || '');
       await wxgame.downloadEntryCover({ store, http, game: result.game, entry: { icon: iconUrl }, fallbackIconFile: item.iconFile });

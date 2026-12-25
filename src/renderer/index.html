@@ -55,7 +55,6 @@
       <button class="nav-item" data-nav="wx" type="button" title="微信小游戏">
         <span class="nav-ico" data-ico="wechat"></span>
         <span class="nav-label">微信小游戏</span>
-        <span class="nav-pill"><i></i>免登录</span>
       </button>
       <div class="nav-divider"></div>
       <button class="nav-item" data-nav="settings" type="button" title="设置">
@@ -165,8 +164,6 @@
               <div class="site-tabs-list" id="site-tabs">
                 <button class="site-tab" data-url="https://www.4399.com/" type="button">4399 小游戏</button>
                 <button class="site-tab" data-url="https://www.7k7k.com/" type="button">7k7k</button>
-                <button class="site-tab" data-url="https://www.17yy.com/" type="button">17yy</button>
-                <button class="site-tab" data-url="https://www.7724.com/" type="button">7724</button>
               </div>
               <span class="sniff-state"><i></i>内置嗅探已开启</span>
             </div>
@@ -184,19 +181,7 @@
                     <span class="start-site-mark mark-7k7k">7k7k</span>
                     <span><strong>7k7k 小游戏</strong><em>冒险、益智、女生小游戏</em></span>
                   </button>
-                  <button class="start-site" data-url="https://www.17yy.com/" type="button">
-                    <span class="start-site-mark mark-17yy">17</span>
-                    <span><strong>17yy 小游戏</strong><em>经典 Flash 合集</em></span>
-                  </button>
-                  <button class="start-site" data-url="https://www.7724.com/" type="button">
-                    <span class="start-site-mark mark-7724">77</span>
-                    <span><strong>7724 小游戏</strong><em>更多经典小游戏站</em></span>
-                  </button>
                 </div>
-              </div>
-              <div class="webview-loading" id="webview-loading">
-                <div class="progress-line"></div>
-                <div class="webview-loading-inner"><span class="spinner"></span><span>正在打开页面…</span></div>
               </div>
               <webview id="game-webview" partition="persist:online" allowpopups></webview>
               <div class="hscroll" id="webview-hscroll" hidden>
@@ -248,34 +233,41 @@
           </div>
         </div>
 
-        <div class="wx-layout">
-          <section class="wx-panel wx-local-panel">
-            <div class="wx-panel-head">
-              <div>
-                <h3>本机微信缓存 <span class="count-badge" id="wx-local-count">0</span></h3>
-                <p>扫描本机微信已下载的小游戏包（兼容微信 4.x 新目录），点「添加到本地」后就能在本地库里离线打开。</p>
-              </div>
-              <span class="wx-safe-tag"><span data-ico="shield"></span>只读本地缓存</span>
+        <section class="wx-panel wx-search-panel">
+          <div class="wx-panel-head">
+            <div>
+              <h3>搜索微信游戏</h3>
+              <p>结果来自微信官方小游戏搜索接口，使用本机微信会话并已限频；不输入账号密码、不后台轮询。</p>
             </div>
-            <div id="wx-local-body" class="wx-local-body"></div>
-          </section>
+            <span class="wx-safe-tag"><span data-ico="shield"></span>微信官方接口</span>
+          </div>
+          <div class="search-field wx-search-field">
+            <span class="search-ico" data-ico="search"></span>
+            <input id="wx-search" type="text" placeholder="搜索微信小游戏，例如：跳一跳、羊了个羊、消除…" autocomplete="off" spellcheck="false">
+            <button class="field-clear" id="wx-search-clear" type="button" hidden aria-label="清空搜索"><span data-ico="close"></span></button>
+          </div>
+          <div id="wx-search-results" class="wx-results" hidden></div>
+        </section>
 
-          <section class="wx-panel wx-search-panel">
-            <div class="wx-panel-head">
-              <div>
-                <h3>搜索微信小游戏</h3>
-                <p>先匿名请求微信官方小游戏搜索接口；接口要求登录态时才复用本机微信会话（只读缓存、严格限频、不后台轮询），不输入账号密码。</p>
-              </div>
-              <span class="wx-safe-tag"><span data-ico="shield"></span>微信官方接口</span>
-            </div>
-            <div class="search-field wx-search-field">
-              <span class="search-ico" data-ico="search"></span>
-              <input id="wx-search" type="text" placeholder="搜索微信小游戏，例如：跳一跳、羊了个羊、消除…" autocomplete="off" spellcheck="false">
-              <button class="field-clear" id="wx-search-clear" type="button" hidden aria-label="清空搜索"><span data-ico="close"></span></button>
-            </div>
-            <div id="wx-search-results" class="wx-results"></div>
-          </section>
+        <div class="wx-tabs" role="tablist" aria-label="微信小游戏">
+          <button class="wx-tab active" data-wx-tab="local" type="button" role="tab" aria-selected="true">本地游戏 <span class="count-badge" id="wx-local-games-count">0</span></button>
+          <button class="wx-tab" data-wx-tab="cache" type="button" role="tab" aria-selected="false">小游戏缓存 <span class="count-badge" id="wx-local-count">0</span></button>
         </div>
+
+        <section class="wx-panel wx-tab-panel" data-wx-panel="local">
+          <div id="wx-local-games" class="wx-local-body"></div>
+        </section>
+
+        <section class="wx-panel wx-tab-panel" data-wx-panel="cache" hidden>
+          <div class="wx-panel-head">
+            <div>
+              <h3>本机微信缓存</h3>
+              <p>扫描本机微信已下载的小游戏包（兼容微信 4.x 新目录），点「添加到本地」后就能在本地库里离线打开。</p>
+            </div>
+            <span class="wx-safe-tag"><span data-ico="shield"></span>只读本地缓存</span>
+          </div>
+          <div id="wx-local-body" class="wx-local-body"></div>
+        </section>
       </div>
     </section>
 

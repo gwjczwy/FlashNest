@@ -15,15 +15,16 @@
  *
  * 鉴权：实测这些搜索接口匿名调用会返回 {"errcode":40001,"errmsg":"invalid credential"}，
  * 必须带微信登录态；只有 getpcappinfo（单个小游戏资料）是匿名可用的。
- * 因此请求策略是「先匿名、后本机会话」：先不带任何账号参数请求一次；只有接口要求凭证时，
- * 才复用本机已登录微信客户端自己的会话参数：微信在打开小游戏 / 游戏中心 / 详情页时，
+ * 因此搜索请求直接携带本机已登录微信客户端自己的会话参数：微信在打开小游戏 / 游戏中心 / 详情页时，
  * 会把 uin、key、pass_ticket、auth_session_id 拼在 webview 请求地址里，并缓存在
  *   <radium>/web/profiles/*\/Cache/Cache_Data/*
  * 我们只读取本机微信自己的缓存（只读、不联网上传任何凭据），请求频率严格限流，
  * 与用户手动在微信里搜索的行为一致；不涉及账号密码，也不绕过任何校验。
  *
- * 下载：通过微信官方 URL Scheme weixin://dl/business/?appid=<appid> 让本机微信打开一次该小游戏，
- * 微信客户端会自行把代码包下载到 radium 缓存目录，之后由 wxgame.scanLocalGames 扫描并导入。
+ * 下载：使用 PC 微信游戏中心启动小游戏用的 URL Scheme
+ *   WechatGameCenter://launch?appid=<appid>&orientation=<0 横屏 | 1 竖屏>
+ * 让本机微信打开一次该小游戏（官方游戏中心 H5 点击「开始游戏」就是用这个协议），
+ * 微信客户端会自行把代码包下载到 radium 缓存目录，之后由 wxgame 扫描并导入。
  */
 
 const fs = require('node:fs');
@@ -292,43 +293,20 @@ function isAuthError(errcode) {
 
 /**
  * 在微信服务器上实时搜索小游戏（对应微信「搜一搜 → 小游戏」/ 游戏中心搜索）。
- * 先匿名请求一次（不带任何账号参数）；接口要求登录态时，才复用本机微信缓存里的会话参数，
- * 并且只挑最近的少数几个候选、限频调用。全部失效时给出明确提示。
+ * 直接复用本机微信 webview 缓存里的会话参数（uin / key / pass_ticket / auth_session_id），
+ * 只挑最近的少数候选、严格限频调用。全部失效时给出明确提示。
  */
 async function searchGames(query, options = {}) {
   const q = String(query || '').trim();
-  if (!q) return { query: '', total: 0, results: [], source: 'wechat', anonymous: false };
+  if (!q) return { query: '', total: 0, results: [], source: 'wechat' };
   const http = options.http;
   if (!http || typeof http.request !== 'function') throw new AppError('WX_SEARCH_FAILED', '网络组件不可用');
   const body = buildSearchBody(q, options);
   let lastErr = null;
-  let rejectedAnonymous = false;
 
-  // 1) 先匿名：不带 uin/key/pass_ticket/auth_session_id
-  if (!options.skipAnonymous) {
-    try {
-      const payload = await callOfficial(http, null, SEARCH_PATH, { body, noThrottle: options.noThrottle });
-      const parsed = parseSearchPayload(payload);
-      if (parsed.errcode === 0) {
-        const results = parsed.games.map((g) => ({ ...g, downloadable: true }));
-        return { query: q, total: results.length, results, source: 'wechat', anonymous: true };
-      }
-      if (isAuthError(parsed.errcode)) {
-        rejectedAnonymous = true;
-      } else {
-        lastErr = new AppError('WX_SEARCH_FAILED', `微信搜索接口返回错误：${parsed.errmsg || parsed.errcode}`);
-      }
-    } catch (error) {
-      lastErr = error;
-    }
-  }
-
-  // 2) 匿名被拒（或参数要求登录）时，用本机微信自己的登录态
   const candidates = Array.isArray(options.authCandidates) ? options.authCandidates : findAuthCandidates(options);
   if (!candidates.length) {
-    throw new AppError('WX_AUTH_REQUIRED', rejectedAnonymous
-      ? '微信搜索接口需要登录态（匿名请求被拒绝）：请先在电脑微信里打开任意小游戏，再回来搜索'
-      : '还没找到本机微信的搜索会话：请先在电脑微信里打开任意小游戏（例如从最近使用里点开一个），再回来搜索');
+    throw new AppError('WX_AUTH_REQUIRED', '还没找到本机微信的搜索会话：请先在电脑微信里打开任意小游戏（例如从最近使用里点开一个），再回来搜索');
   }
   const maxTries = Math.max(1, Math.min(Number(options.maxAuthTries) || 4, candidates.length));
   for (const auth of candidates.slice(0, maxTries)) {
@@ -342,7 +320,7 @@ async function searchGames(query, options = {}) {
     const parsed = parseSearchPayload(payload);
     if (parsed.errcode === 0) {
       const results = parsed.games.map((g) => ({ ...g, downloadable: true }));
-      return { query: q, total: results.length, results, source: 'wechat', anonymous: false };
+      return { query: q, total: results.length, results, source: 'wechat' };
     }
     if (isAuthError(parsed.errcode)) {
       lastErr = new AppError('WX_AUTH_REQUIRED', '本机微信的搜索会话已过期：在电脑微信里打开任意小游戏后再试');
@@ -353,48 +331,40 @@ async function searchGames(query, options = {}) {
   throw lastErr || new AppError('WX_AUTH_REQUIRED', '本机微信的搜索会话不可用：在电脑微信里打开任意小游戏后再试');
 }
 
-/** 搜索联想词：同样先匿名，被拒再用本机会话。 */
+/** 搜索联想词：直接复用本机会话并限频。 */
 async function suggestGames(query, options = {}) {
   const q = String(query || '').trim();
   if (!q) return [];
   const http = options.http;
-  const tryFetch = async (auth) => {
-    const qs = authQuery(auth);
-    const url = `${WECHAT_ORIGIN}${SUGGEST_PATH}?search_key=${encodeURIComponent(q)}${qs ? `&${qs}` : ''}`;
-    if (!options.noThrottle) await throttle();
-    const got = await http.request(url, {
-      timeout: 10000,
-      maxBytes: 512 * 1024,
-      headers: { Accept: 'application/json, text/plain, */*', Referer: REFERER },
-    });
-    const payload = JSON.parse(got.buffer.toString('utf8'));
-    if (payload && payload.errcode === 0) {
-      const list = (payload.data && payload.data.word_list) || [];
-      return list.map((w) => String(w.word || '').trim()).filter(Boolean).slice(0, 10);
-    }
-    return null;
-  };
-  if (!options.skipAnonymous) {
-    try {
-      const words = await tryFetch(null);
-      if (words) return words;
-    } catch { /* 继续用本机会话 */ }
-  }
   const candidates = Array.isArray(options.authCandidates) ? options.authCandidates : findAuthCandidates(options);
   for (const auth of candidates.slice(0, 2)) {
     try {
-      const words = await tryFetch(auth);
-      if (words) return words;
+      const url = `${WECHAT_ORIGIN}${SUGGEST_PATH}?search_key=${encodeURIComponent(q)}&${authQuery(auth)}`;
+      if (!options.noThrottle) await throttle();
+      const got = await http.request(url, {
+        timeout: 10000,
+        maxBytes: 512 * 1024,
+        headers: { Accept: 'application/json, text/plain, */*', Referer: REFERER },
+      });
+      const payload = JSON.parse(got.buffer.toString('utf8'));
+      if (payload && payload.errcode === 0) {
+        const list = (payload.data && payload.data.word_list) || [];
+        return list.map((w) => String(w.word || '').trim()).filter(Boolean).slice(0, 10);
+      }
     } catch { /* 试下一个 */ }
   }
   return [];
 }
 
-/** 微信客户端协议：打开指定 appid 的小游戏（微信会下载代码包到本机缓存）。 */
-function buildLaunchUrl(appid) {
+/**
+ * PC 微信游戏中心启动小游戏用的自定义协议（官方 H5 点击开始游戏时通过隐藏 iframe 打开）：
+ *   WechatGameCenter://launch?appid=<appid>&orientation=<0 横屏 | 1 竖屏>
+ */
+function buildLaunchUrl(appid, orientation) {
   const id = String(appid || '').toLowerCase();
   if (!/^wx[0-9a-f]{16}$/.test(id)) throw new AppError('INVALID_INPUT', '小游戏 appid 不合法');
-  return `weixin://dl/business/?appid=${id}`;
+  const orient = orientation === 1 || orientation === '1' ? 1 : 0;
+  return `WechatGameCenter://launch?appid=${id}&orientation=${orient}`;
 }
 
 module.exports = {

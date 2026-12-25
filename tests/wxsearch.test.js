@@ -114,7 +114,7 @@ test('parseSearchPayload 解析微信小游戏结果（名称/图标/简介/分�
   assert.equal(bad.games.length, 0);
 });
 
-test('searchGames 先匿名请求，不带任何账号参数', async () => {
+test('searchGames 直接携带本机微信会话参数请求官方接口', async () => {
   const calls = [];
   const http = {
     request: async (url, opts) => {
@@ -141,25 +141,25 @@ test('searchGames 先匿名请求，不带任何账号参数', async () => {
   };
   const res = await wxsearch.searchGames('跳一跳', {
     http,
-    authCandidates: [{ uin: 'u1', key: 'a'.repeat(64), pass_ticket: 'p1', auth_session_id: '' }],
+    authCandidates: [{ uin: 'u1', key: 'a'.repeat(64), pass_ticket: 'p1', auth_session_id: 's1' }],
     noThrottle: true,
   });
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://game.weixin.qq.com/cgi-bin/gamecenterpcwap/getpcverticalsearch');
-  assert.ok(!calls[0].url.includes('uin='));
-  assert.ok(!calls[0].url.includes('pass_ticket='));
-  assert.equal(res.anonymous, true);
+  assert.match(calls[0].url, /\/cgi-bin\/gamecenterpcwap\/getpcverticalsearch\?uin=u1&key=/);
+  assert.match(calls[0].url, /pass_ticket=p1/);
+  assert.equal(calls[0].opts.method, 'POST');
   assert.equal(res.source, 'wechat');
+  assert.equal(res.total, 1);
   assert.equal(res.results[0].name, '跳一跳');
+  assert.equal(res.results[0].downloadable, true);
 });
 
-test('searchGames 匿名被拒后换本机会话，会话过期时自动换下一个候选会话', async () => {
+test('searchGames 会话过期时自动换下一个候选会话', async () => {
   const calls = [];
   const http = {
     request: async (url, opts) => {
       calls.push({ url, opts });
-      const isSuccess = calls.length === 3;
-      const payload = isSuccess
+      const payload = calls.length === 2
         ? {
           errcode: 0,
           data: {
@@ -185,15 +185,12 @@ test('searchGames 匿名被拒后换本机会话，会话过期时自动换下�
   ];
   const res = await wxsearch.searchGames('跳一跳', { http, authCandidates, noThrottle: true });
   assert.equal(res.source, 'wechat');
-  assert.equal(res.anonymous, false);
   assert.equal(res.total, 1);
-  assert.equal(res.results[0].name, '跳一跳');
-  assert.equal(res.results[0].downloadable, true);
-  assert.equal(calls.length, 3);
-  assert.equal(calls[0].url, 'https://game.weixin.qq.com/cgi-bin/gamecenterpcwap/getpcverticalsearch');
-  assert.match(calls[1].url, /\/cgi-bin\/gamecenterpcwap\/getpcverticalsearch\?uin=u1&key=/);
-  assert.equal(calls[1].opts.method, 'POST');
-  const sent = JSON.parse(calls[1].opts.body);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /\/cgi-bin\/gamecenterpcwap\/getpcverticalsearch\?uin=u1&key=/);
+  assert.match(calls[1].url, /uin=u2&key=/);
+  assert.equal(calls[0].opts.method, 'POST');
+  const sent = JSON.parse(calls[0].opts.body);
   assert.equal(sent.search_key, '跳一跳');
   assert.equal(sent.search_type, 2);
   assert.equal(sent.parent_id, 0);
@@ -215,8 +212,10 @@ test('searchGames 没有可用会话时给出明确错误', async () => {
   );
 });
 
-test('buildLaunchUrl 只接受合法 appid', () => {
-  assert.equal(wxsearch.buildLaunchUrl('wx7c8d593b2c3a7703'), 'weixin://dl/business/?appid=wx7c8d593b2c3a7703');
+test('buildLaunchUrl 使用游戏中心启动协议并校验 appid', () => {
+  assert.equal(wxsearch.buildLaunchUrl('wx7c8d593b2c3a7703'), 'WechatGameCenter://launch?appid=wx7c8d593b2c3a7703&orientation=0');
+  assert.equal(wxsearch.buildLaunchUrl('wx7c8d593b2c3a7703', 1), 'WechatGameCenter://launch?appid=wx7c8d593b2c3a7703&orientation=1');
+  assert.equal(wxsearch.buildLaunchUrl('wx7c8d593b2c3a7703', 'portrait'), 'WechatGameCenter://launch?appid=wx7c8d593b2c3a7703&orientation=0');
   assert.throws(() => wxsearch.buildLaunchUrl('not-appid'), (e) => e.code === 'INVALID_INPUT');
   assert.throws(() => wxsearch.buildLaunchUrl('wx7c8d593b2c3a7703&x=1'), (e) => e.code === 'INVALID_INPUT');
 });

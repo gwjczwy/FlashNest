@@ -21,6 +21,8 @@
   const GAME_ROOT = String(CFG.root || '').replace(/\/+$/, '');
   const APPID = CFG.appid || 'wx0000000000000000';
   const SDK_VERSION = '2.24.0';
+  // 微信 PC 端 getSystemInfoSync().platform 返回 windows / mac；Unity 等引擎插件会按平台走 PC 输入分支
+  const NATIVE_PLATFORM = /Mac/i.test((W.navigator && W.navigator.platform) || '') ? 'mac' : 'windows';
   const USER_DATA_PATH = 'wxfile://usr'; // 对外（wx.env.USER_DATA_PATH）保持微信的写法
   const UDIR = 'wxfile:/usr'; // 内部统一用的规范路径（多条斜杠被折叠）
 
@@ -234,6 +236,48 @@
     if (!rel) return false;
     return usrIndex().has(rel);
   }
+  // usr 文件真实大小（引擎插件会校验缓存文件大小，缺失大小会被当成损坏缓存）
+  let usrSizeMap = null;
+  function usrSizes() {
+    if (usrSizeMap) return usrSizeMap;
+    usrSizeMap = {};
+    try {
+      const base = CFG.root || '';
+      const id = base.replace(/^\/wxgame\//, '');
+      const xhr = new NativeXHR();
+      xhr.open('GET', '/wxgame-usr-sizes/' + encodeURIComponent(id) + '.json', false);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const obj = JSON.parse(xhr.responseText || '{}');
+        if (obj && typeof obj === 'object') usrSizeMap = obj;
+      }
+    } catch (e) { /* ignore */ }
+    return usrSizeMap;
+  }
+  function usrSizeOf(p) {
+    const rel = pkgRelFor(p);
+    if (!rel) return 0;
+    const n = usrSizes()[rel];
+    return typeof n === 'number' ? n : 0;
+  }
+  // 按文件名在 usr 里找文件（如 __GAME_FILE_CACHE/<md5>.<name>.data.unityweb.bin）
+  let usrBaseMap = null;
+  function usrByBasename(name) {
+    if (!name) return '';
+    if (!usrBaseMap) {
+      usrBaseMap = {};
+      for (const rel of usrIndex()) {
+        const parts = String(rel).split('/');
+        const base = parts[parts.length - 1];
+        if (!base || (usrBaseMap[base] && base.indexOf('__PLUGIN_TMP__') >= 0)) continue;
+        const cur = usrBaseMap[base];
+        if (!cur) usrBaseMap[base] = rel;
+        else if (cur.indexOf('__GAME_FILE_CACHE/') !== 0 && rel.indexOf('__GAME_FILE_CACHE/') === 0) usrBaseMap[base] = rel;
+      }
+    }
+    const hit = usrBaseMap[name];
+    return hit && usrIndex().has(hit) ? hit : '';
+  }
   function fetchB64Sync(url) {
     try {
       const xhr = new NativeXHR();
@@ -435,14 +479,14 @@
       const p = normPath(o.path);
       const f = files.get(p);
       if (f) settle(o, 'stat', null, { stats: new Stats(true, f.data.length, p) });
-      else if (pkgHas(p) || usrHas(p)) settle(o, 'stat', null, { stats: new Stats(true, 0, p) });
+      else if (pkgHas(p) || usrHas(p)) settle(o, 'stat', null, { stats: new Stats(true, usrHas(p) ? usrSizeOf(p) : 0, p) });
       else if (dirs.has(p) || p === UDIR + '/') settle(o, 'stat', null, { stats: new Stats(false, 0, p) });
       else settle(o, 'stat', 'no such file or directory', {});
     },
     statSync(filePath) {
       const p = normPath(filePath); const f = files.get(p);
       if (f) return new Stats(true, f.data.length, p);
-      if (pkgHas(p) || usrHas(p)) return new Stats(true, 0, p);
+      if (pkgHas(p) || usrHas(p)) return new Stats(true, usrHas(p) ? usrSizeOf(p) : 0, p);
       if (dirs.has(p) || p === UDIR + '/') return new Stats(false, 0, p);
       const e = new Error('statSync:fail no such file or directory ' + p); e.errMsg = e.message; throw e;
     },
@@ -513,7 +557,7 @@
     return {
       brand: 'FlashNest', model: 'PC', pixelRatio: ratio, screenWidth: w, screenHeight: h,
       windowWidth: w, windowHeight: h, statusBarHeight: 0, language: 'zh_CN', version: '8.0.0',
-      system: 'FlashNest Desktop', platform: 'devtools', fontSizeSetting: 16, SDKVersion: SDK_VERSION,
+      system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: NATIVE_PLATFORM, fontSizeSetting: 16, SDKVersion: SDK_VERSION,
       deviceOrientation: h >= w ? 'portrait' : 'landscape', benchmarkLevel: 1, albumAuthorized: true,
       cameraAuthorized: true, locationAuthorized: true, microphoneAuthorized: true, notificationAuthorized: true,
       devicePixelRatio: ratio, screenTop: 0, enableDebug: false, host: { env: 'WeChat' },
@@ -526,7 +570,10 @@
     return { pixelRatio: s.pixelRatio, screenWidth: s.screenWidth, screenHeight: s.screenHeight, windowWidth: s.windowWidth, windowHeight: s.windowHeight, statusBarHeight: 0, screenTop: 0, safeArea: s.safeArea };
   }
   function deviceInfo() {
-    return { brand: 'FlashNest', model: 'PC', system: 'FlashNest Desktop', platform: 'devtools', memorySize: 4096, abi: 'x64', cpuType: '', deviceAbi: 'x64', benchmarkLevel: 1 };
+    // 给 weapp-adapter 看的 platform 保持 devtools：它会走「把虚拟 DOM 挂到真实 window/document 上」的分支，
+    // 浏览器环境里 window.document 是不可覆盖的，只有 devtools 分支不会触发赋值异常；
+    // 引擎插件读的是 getSystemInfoSync().platform，那里返回 mac/windows，走 PC 输入路径。
+    return { brand: 'FlashNest', model: 'PC', system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: 'devtools', memorySize: 4096, abi: 'x64', cpuType: '', deviceAbi: 'x64', benchmarkLevel: 1 };
   }
   function appBaseInfo() { return { SDKVersion: SDK_VERSION, language: 'zh_CN', version: '8.0.0', theme: 'light', fontSizeSetting: 16, host: { env: 'WeChat' } }; }
   function acctInfo() {
@@ -550,15 +597,29 @@
   const netHub = makeHub();
   const audioHub = makeHub();
 
+  // 触摸/鼠标坐标换算到游戏逻辑坐标（windowWidth × windowHeight），避免高 DPR / 缩放导致的鼠标漂移
+  function logicalPoint(clientX, clientY) {
+    const stage = document.getElementById('wx-stage') || document.body;
+    const rect = stage.getBoundingClientRect();
+    const w = Math.max(1, W.innerWidth);
+    const h = Math.max(1, W.innerHeight);
+    const sx = rect.width > 0 ? w / rect.width : 1;
+    const sy = rect.height > 0 ? h / rect.height : 1;
+    return { x: Math.round((clientX - rect.left) * sx * 100) / 100, y: Math.round((clientY - rect.top) * sy * 100) / 100 };
+  }
   function touchFromMouse(e, type) {
-    const x = e.clientX; const y = e.clientY;
+    const p = logicalPoint(e.clientX, e.clientY);
+    const x = p.x; const y = p.y;
     const t = { identifier: 1, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, force: 1 };
     const ev = { touches: (type === 'touchend' || type === 'touchcancel') ? [] : [t], changedTouches: [t], timeStamp: Date.now() };
     hub.emit('touch' + type, ev);
   }
   function touchFromDom(e, type) {
     const list = (type === 'end' || type === 'cancel') ? e.changedTouches : e.touches;
-    const conv = (tl) => Array.from(tl || []).map((t) => ({ identifier: t.identifier, pageX: t.clientX, pageY: t.clientY, clientX: t.clientX, clientY: t.clientY, screenX: t.clientX, screenY: t.clientY, force: t.force || 1 }));
+    const conv = (tl) => Array.from(tl || []).map((t) => {
+      const p = logicalPoint(t.clientX, t.clientY);
+      return { identifier: t.identifier, pageX: p.x, pageY: p.y, clientX: p.x, clientY: p.y, screenX: p.x, screenY: p.y, force: t.force || 1 };
+    });
     const ev = { touches: (type === 'end' || type === 'cancel') ? [] : conv(e.touches), changedTouches: conv(e.changedTouches), timeStamp: Date.now() };
     hub.emit('touch' + type, ev);
   }
@@ -732,9 +793,11 @@
     const mc = getMainCanvas();
     if (!mc.__wxTaken) {
       mc.__wxTaken = true;
-      // 首次 createCanvas 返回上屏画布：默认按窗口大小铺满
+      // 首次 createCanvas 返回上屏画布：逻辑尺寸=窗口尺寸，物理像素按 DPR 放大，CSS 尺寸铺满窗口
       if (!mc.width || mc.width === 300) mc.width = Math.max(1, Math.round(W.innerWidth * dpr()));
       if (!mc.height || mc.height === 150) mc.height = Math.max(1, Math.round(W.innerHeight * dpr()));
+      mc.style.width = '100%';
+      mc.style.height = '100%';
       return mc;
     }
     return NativeCreateElement('canvas');
@@ -765,6 +828,23 @@
     if (/(^|\.)(adsmind\.gdtimg\.com|gdt\.qq\.com|adsmind\.qq\.com|wxad\.qq\.com|ads\.tencent\.com|ad\.weixin\.qq\.com|union\.qq\.com|e\.qq\.com|pgdt\.gtimg\.cn|ad\.qq\.com)$/i.test(host)) return true;
     return /(^|\/)(ad|ads|advert|adv|gdt|comment|banner)[/_.-]/i.test(host);
   }
+  function usrRelForUrl(url) {
+    const u = String(url || '');
+    if (!u) return '';
+    try {
+      const map = usrCacheListMap();
+      let rel = map[u] || map[u.replace(/^http:\/\//, 'https://')];
+      if (rel && usrIndex().has(rel)) return rel;
+      const clean = u.split('?')[0].split('#')[0];
+      const base = decodeURIComponent(clean.slice(clean.lastIndexOf('/') + 1));
+      if (base) return usrByBasename(base);
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+  function cachedUsrForUrl(url) {
+    const rel = usrRelForUrl(url);
+    return rel ? fetchUsrSync(rel) : null;
+  }
   function wxRequest(opts) {
     const o = opts || {};
     const url = resolveUrl(o.url || '');
@@ -772,6 +852,40 @@
     const task = { aborted: false, abort() { this.aborted = true; try { ctrl && ctrl.abort(); } catch (e) {} }, onHeadersReceived(f) { this._hr = f; }, offHeadersReceived() { this._hr = null; } };
     let ctrl = null;
     if (isAdUrl(url)) { setTimeout(() => settle(o, 'request', 'request:fail ad blocked', {}), 0); return task; }
+    // 离线优先：本机微信缓存里已有的资源（数据包 / WebGL bundle / 配置等）直接从本地回给游戏，不联网。
+    // 用异步 fetch 走本地静态路由读取，避免同步 base64 阻塞主线程（大 bundle 很多）。
+    const rel = usrRelForUrl(o.url || url) || usrRelForUrl(url);
+    if (rel) {
+      const finish = (bytes) => {
+        try {
+          if (!bytes) { settle(o, 'request', 'request:fail local read failed', {}); return; }
+          const rt = String(o.responseType || 'text').toLowerCase();
+          let data;
+          if (rt === 'arraybuffer') data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+          else {
+            const text = new TextDecoder('utf-8').decode(bytes);
+            const dt = String(o.dataType || '').toLowerCase();
+            const looksJson = dt === 'json' || (!o.dataType && /\.json(\?|$)/i.test(String(o.url || url)));
+            if (looksJson) { try { data = JSON.parse(text); } catch (e) { data = text; } } else data = text;
+          }
+          const hdr = { 'content-type': guessMime(String(o.url || url).split('?')[0]) };
+          if (task._hr) { try { task._hr({ header: hdr, statusCode: 200 }); } catch (e) {} }
+          settle(o, 'request', null, { data, statusCode: 200, header: hdr });
+        } catch (e) { settle(o, 'request', 'request:fail ' + (e && e.message ? e.message : 'error'), {}); }
+      };
+      (async () => {
+        let bytes = null;
+        try {
+          const id = String(CFG.root || '').replace(/^\/wxgame\//, '');
+          const u = '/wxgame-usr/' + encodeURIComponent(id) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+          const resp = await fetch(u, { credentials: 'omit' });
+          if (resp.ok) bytes = new Uint8Array(await resp.arrayBuffer());
+        } catch (e) { /* fall through */ }
+        if (!bytes) { try { bytes = fetchUsrSync(rel); } catch (e) { bytes = null; } }
+        if (!task.aborted) finish(bytes);
+      })();
+      return task;
+    }
     ctrl = new AbortController();
     const method = String(o.method || 'GET').toUpperCase();
     const headers = Object.assign({}, o.header || {});
@@ -853,7 +967,7 @@
     let ctrl = null;
     if (isAdUrl(url)) { setTimeout(() => settle(o, 'downloadFile', 'downloadFile:fail ad blocked', {}), 0); return task; }
     // 优先使用本机微信缓存下来的远程资源（usr/gamecaches）
-    const cached = fetchCachedUsrBytesForUrl(o.url || url) || fetchCachedUsrBytesForUrl(url);
+    const cached = cachedUsrForUrl(o.url || url) || cachedUsrForUrl(url);
     if (cached) {
       setTimeout(() => {
         try {
@@ -1019,7 +1133,10 @@
     onGyroscopeChange(f) {}, startGyroscope(o) { settle(o, 'startGyroscope', null, {}); }, stopGyroscope(o) { settle(o, 'stopGyroscope', null, {}); },
     // ---- 画布 / 图片 / 音频 / 视频 ----
     createCanvas, createImage,
+    createScreenCanvas(w, h) { const c = NativeCreateElement('canvas'); if (w) c.width = w; if (h) c.height = h; return c; },
     createOffscreenCanvas(o) { const c = NativeCreateElement('canvas'); if (o && o.width) c.width = o.width; if (o && o.height) c.height = o.height; return c; },
+    createWorker() { return { postMessage() {}, onMessage() {}, onError() {}, onProcessKilled() {}, terminate() {} }; },
+    getPrivateFileSystemManager() { return fsManager; },
     createInnerAudioContext,
     createWebAudioContext() { const AC = W.AudioContext || W.webkitAudioContext; return AC ? new AC() : null; },
     createVideo(o) {
@@ -1167,12 +1284,19 @@
     },
   };
 
+  // 明确不支持的扩展能力：必须保持 undefined，否则插件/游戏的能力探测（wx.xxx ? ... : ...）会误判为支持
+  const WX_ABSENT = new Set([
+    'getGameAudits', 'getGameLogManager', 'getGamePerformance', 'getPowerModeManager', 'getDirectAdStatusSync',
+    'createGameClub', 'createGameTimeLine', 'createPopupActivity', 'createPrivacy', 'createGameRewarded',
+    'createGameLivePlatform', 'getRankManager', 'createAccountTransfer', 'createShortDrama', 'onGameAuditStateChange',
+  ]);
   // 用 Proxy 兜底未实现的 API；但不要干扰 Promise / 特殊属性探测
   const wxProxy = new Proxy(wx, {
     get(target, prop) {
       if (prop in target) return target[prop];
       if (typeof prop !== 'string') return undefined;
       if (prop === 'then' || prop === 'toJSON' || prop === 'inspect' || prop === 'constructor' || prop === '__esModule' || prop[0] === '_') return undefined;
+      if (WX_ABSENT.has(prop)) return undefined;
       if (/^(on|off)[A-Z]/.test(prop)) return noop;
       if (/^create/.test(prop)) return function () { const o = {}; return o; };
       const fn = target.__fallback(prop);
@@ -1182,14 +1306,139 @@
   });
   try { Object.defineProperty(wx, 'then', { value: undefined }); } catch (e) {}
   W.wx = wxProxy;
+
+  // ---------------------------------------------------------------------------
+  // WXWebAssembly：Unity 等引擎插件通过它加载 wasm（wasmcode/*.wasm.br）
+  // 服务端对 .br 文件返回 Content-Encoding: br，fetch 拿到的是解压后的 wasm 字节
+  // ---------------------------------------------------------------------------
+  const RealWA = W.WebAssembly;
+  function wasmRelPath(p) {
+    let s = String(p || '').trim();
+    if (!s) return '';
+    if (/^wxfile:/i.test(s)) return pkgRelFor(normPath(s));
+    if (/^https?:/i.test(s)) return '';
+    return s.replace(/^\/+/, '').replace(/^\.\//, '');
+  }
+  function wasmUrlCandidates(p) {
+    const s = String(p || '').trim();
+    const out = [];
+    if (/^https?:/i.test(s)) { out.push(s); return out; }
+    const id = String(CFG.root || '').replace(/^\/wxgame\//, '');
+    const enc = (rel) => rel.split('/').map(encodeURIComponent).join('/');
+    if (/^wxfile:/i.test(s)) {
+      const rel = pkgRelFor(normPath(s));
+      if (rel) {
+        out.push('/wxgame-usr/' + encodeURIComponent(id) + '/' + enc(rel));
+        out.push(GAME_ROOT + '/' + enc(rel));
+      }
+      return out;
+    }
+    const rel = s.replace(/^\/+/, '').replace(/^\.\//, '');
+    if (rel) {
+      out.push(GAME_ROOT + '/' + enc(rel));
+      out.push('/wxgame-usr/' + encodeURIComponent(id) + '/' + enc(rel));
+      out.push('/wxgame-usr/' + encodeURIComponent(id) + '/' + encodeURIComponent('__GAME_FILE_CACHE') + '/' + enc(rel));
+    }
+    return out;
+  }
+  function looksLikeWasm(bytes) {
+    return !!bytes && bytes.length >= 4 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d;
+  }
+  async function wxWasmBytes(p) {
+    let lastErr = null;
+    const cands = wasmUrlCandidates(p);
+    for (const u of cands) {
+      try {
+        const resp = await fetch(u, { credentials: 'omit' });
+        if (!resp.ok) { lastErr = new Error('WXWebAssembly: HTTP ' + resp.status + ' ' + u); continue; }
+        const buf = await resp.arrayBuffer();
+        let bytes = new Uint8Array(buf);
+        if (looksLikeWasm(bytes)) return bytes;
+        // 少数环境不会自动解码 br，再尝试一次 DecompressionStream
+        if (typeof W.DecompressionStream === 'function') {
+          try {
+            const stream = new W.Blob([buf]).stream().pipeThrough(new W.DecompressionStream('br'));
+            const dec = new Uint8Array(await new W.Response(stream).arrayBuffer());
+            if (looksLikeWasm(dec)) return dec;
+          } catch (e) { /* ignore */ }
+        }
+        lastErr = new Error('WXWebAssembly: 不是有效的 wasm 文件 ' + u);
+      } catch (e) { lastErr = e; }
+    }
+    // 兜底：同步从包 / usr base64 读取
+    try {
+      const rel = wasmRelPath(p);
+      if (rel) {
+        let bytes = pkgHas(UDIR + '/' + rel) ? fetchPackageSync(rel) : null;
+        if (!bytes && usrHas(UDIR + '/' + rel)) bytes = fetchUsrSync(rel);
+        if (bytes && looksLikeWasm(bytes)) return bytes;
+      }
+    } catch (e) { /* ignore */ }
+    throw lastErr || new Error('WXWebAssembly: 无法加载 ' + p);
+  }
+  function wxInstantiate(wasmOrPath, imports, opts) {
+    const isBytes = wasmOrPath && (wasmOrPath instanceof ArrayBuffer || ArrayBuffer.isView(wasmOrPath));
+    if (isBytes) return RealWA.instantiate(wasmOrPath, imports);
+    return wxWasmBytes(wasmOrPath).then((bytes) => RealWA.instantiate(bytes, imports));
+  }
+  async function wxInstantiateStreaming(source, imports, opts) {
+    try {
+      let resp = source;
+      if (typeof source === 'string') {
+        const bytes = await wxWasmBytes(source);
+        return RealWA.instantiate(bytes, imports);
+      }
+      if (resp && typeof resp.then === 'function') resp = await resp;
+      if (resp && typeof resp.arrayBuffer === 'function') {
+        const bytes = new Uint8Array(await resp.arrayBuffer());
+        if (looksLikeWasm(bytes)) return RealWA.instantiate(bytes, imports);
+      }
+    } catch (e) { /* fall through to native streaming */ }
+    return RealWA.instantiateStreaming(source, imports);
+  }
+  function wxCompile(wasmOrPath) {
+    const isBytes = wasmOrPath && (wasmOrPath instanceof ArrayBuffer || ArrayBuffer.isView(wasmOrPath));
+    if (isBytes) return RealWA.compile(wasmOrPath);
+    return wxWasmBytes(wasmOrPath).then((bytes) => RealWA.compile(bytes));
+  }
+  async function wxCompileStreaming(source) {
+    if (typeof source === 'string') return RealWA.compile(await wxWasmBytes(source));
+    return RealWA.compileStreaming(source);
+  }
+  let WXWebAssembly = null;
+  if (RealWA) {
+    WXWebAssembly = {
+      instantiate: wxInstantiate,
+      instantiateStreaming: wxInstantiateStreaming,
+      compile: wxCompile,
+      compileStreaming: wxCompileStreaming,
+    };
+    try {
+      for (const k of Reflect.ownKeys(RealWA)) {
+        if (k in WXWebAssembly) continue;
+        try { Object.defineProperty(WXWebAssembly, k, Object.getOwnPropertyDescriptor(RealWA, k)); } catch (e) { try { WXWebAssembly[k] = RealWA[k]; } catch (x) {} }
+      }
+      WXWebAssembly.__native = RealWA;
+    } catch (e) { /* ignore */ }
+    W.WXWebAssembly = WXWebAssembly;
+  }
+  // 引擎插件与游戏通过 GameGlobal.WXWASMSDK 交互（多数由游戏包内的 unity-sdk 覆盖赋值），先放一份安全占位
+  if (!W.WXWASMSDK || typeof W.WXWASMSDK !== 'object') {
+    W.WXWASMSDK = {
+      WXUncaughtException() {}, WXLaunchOperaBridgeToC() {},
+      WXLogManagerDebug() {}, WXLogManagerInfo() {}, WXLogManagerWarn() {}, WXLogManagerError() {},
+    };
+  }
   if (!W.__wxgame_no_global_canvas) { /* 保持真实 document/window，适配器会自行接管 */ }
 
   // 统一错误上报：让游戏 onError 能收到真正的异常
   W.addEventListener('error', (e) => {
+    if (CFG.debug) dbg('window error', e.message || '', (e.error && e.error.stack) || '');
     hub.emit('error', { message: e.message || String(e.error || ''), stack: (e.error && e.error.stack) || '' });
   });
   W.addEventListener('unhandledrejection', (e) => {
     const r = e.reason;
+    if (CFG.debug) dbg('unhandledrejection', (r && r.stack) || String(r));
     if (r && r.errMsg && /request:fail/.test(r.errMsg)) return;
     hub.emit('error', { message: (r && r.message) || String(r), stack: (r && r.stack) || '' });
   });

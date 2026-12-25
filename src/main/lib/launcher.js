@@ -15,6 +15,7 @@ const { extractGuide } = require('./parse/html');
 const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
 const { detectExternalDeps, resolveExternalSwf, emptySwf } = require('./ext-deps');
 const { parseSwfHeader } = require('./swf');
+const wxgame = require('./wxgame');
 
 class LauncherService {
   constructor({ store, localServer, http }) {
@@ -647,6 +648,11 @@ class LauncherService {
    * - 不携带任何微信登录态，完全离线可玩。
    */
   async openWxGame(game) {
+    // 旧版安装的记录可能缺少引擎插件（UnityPlugin 等）：播放前从本机微信缓存补拷
+    try {
+      const repaired = await wxgame.ensureInstalledPlugins(this.store, game);
+      if (repaired) game = repaired;
+    } catch { /* 插件补齐失败仍尝试启动 */ }
     const key = 'wxplay:' + game.id;
     const existing = this.playWindows.get(key);
     if (existing && !existing.isDestroyed()) {
@@ -716,6 +722,7 @@ class LauncherService {
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        webSecurity: false, // 小游戏引擎直接请求 CDN / 本地文件，关闭同源限制避免 CORS 拦截（离线游戏窗口内可信内容）
         autoplayPolicy: 'no-user-gesture-required',
         backgroundThrottling: false,
         spellcheck: false,

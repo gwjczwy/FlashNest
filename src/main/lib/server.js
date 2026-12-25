@@ -68,12 +68,17 @@ function serveStaticFile(req, res, baseDir, relPath) {
     return;
   }
   const ext = path.extname(target).toLowerCase();
+  const isBr = ext === '.br';
+  // 微信小游戏的 wasm 代码包是 brotli 压缩的 .wasm.br：交给 Chromium 解压（Content-Encoding: br），
+  // 页面里 fetch 拿到的就是解压后的 wasm 字节，可直接 WebAssembly.instantiate
+  const innerExt = isBr ? path.extname(target.slice(0, -3)).toLowerCase() : ext;
   const headers = {
-    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Content-Type': MIME[innerExt] || 'application/octet-stream',
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'no-cache',
     'Access-Control-Allow-Origin': '*',
   };
+  if (isBr) headers['Content-Encoding'] = 'br';
   const range = req.headers.range;
   if (range) {
     const rm = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
@@ -339,7 +344,7 @@ function wxgamePlayHtml(game) {
 <style>
   html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;touch-action:none;-webkit-user-select:none;user-select:none}
   #wx-stage{position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden;background:#000}
-  #wx-canvas{display:block;position:absolute;left:0;top:0;outline:none}
+  #wx-canvas{display:block;position:absolute;left:0;top:0;width:100%;height:100%;outline:none}
   #wx-toast{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:70%;padding:10px 16px;border-radius:8px;background:rgba(17,17,17,.82);color:#fff;font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s;z-index:9999;white-space:pre-wrap;word-break:break-word}
   #wx-toast.show{opacity:1}
 </style>
@@ -759,6 +764,30 @@ function createLocalServer({ store, vendorDir, fetchRemote, wxRuntimeDir }) {
           walk(usrRoot, '', 0);
         }
         send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(list));
+        return;
+      }
+      // 运行数据（usr）文件大小表：插件会校验缓存文件大小（stat），需要返回真实字节数
+      m = /^\/wxgame-usr-sizes\/([a-z0-9_\-]+)\.json$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        const sizes = {};
+        if (game && game.kind === 'wxgame') {
+          const usrRoot = path.join(store.gameDir(game.id), 'wxdata', 'usr');
+          const walk = (dir, rel, depth) => {
+            if (depth > 12) return;
+            let entries = [];
+            try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const ent of entries) {
+              const childRel = rel ? rel + '/' + ent.name : ent.name;
+              if (ent.isDirectory()) walk(path.join(dir, ent.name), childRel, depth + 1);
+              else if (ent.isFile()) {
+                try { sizes[childRel] = fs.statSync(path.join(dir, ent.name)).size; } catch { /* ignore */ }
+              }
+            }
+          };
+          walk(usrRoot, '', 0);
+        }
+        send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(sizes));
         return;
       }
       const wxusrm = /^\/wxgame-usr\/([a-z0-9_\-]+)\/(.*)$/i.exec(pathname);
