@@ -402,10 +402,19 @@ function wxgamePlayHtml(game, prefetch, precompile) {
   #wx-canvas{display:block;position:absolute;left:0;top:0;width:100%;height:100%;outline:none}
   #wx-toast{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:70%;padding:10px 16px;border-radius:8px;background:rgba(17,17,17,.82);color:#fff;font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s;z-index:9999;white-space:pre-wrap;word-break:break-word}
   #wx-toast.show{opacity:1}
+  #wx-boot{position:fixed;left:0;top:0;right:0;bottom:0;z-index:50;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:0 24px;text-align:center;background:radial-gradient(120% 90% at 50% 18%,#1c2942 0%,#0d1322 55%,#070a11 100%);color:#eef3ff;font:14px/1.6 "PingFang SC","Microsoft YaHei",sans-serif;pointer-events:none;transition:opacity .35s ease;opacity:1}
+  #wx-boot.done{opacity:0}
+  #wx-boot.gone{display:none}
+  #wx-boot .s{width:34px;height:34px;border-radius:50%;border:3px solid rgba(150,180,240,.22);border-top-color:#6ea8ff;animation:wxspin .9s linear infinite}
+  #wx-boot .t{font-size:20px;font-weight:600;letter-spacing:.5px;max-width:86%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  #wx-boot .m{color:#a9bad8;font-size:13px}
+  #wx-boot .h{color:#66789b;font-size:12px}
+  @keyframes wxspin{to{transform:rotate(360deg)}}
 </style>
 </head>
 <body>
 <div id="wx-stage"><canvas id="wx-canvas"></canvas></div>
+<div id="wx-boot"><div class="s"></div><div class="t">${escapeHtml(game.title || '微信小游戏')}</div><div class="m" id="wx-boot-msg">正在加载游戏…</div><div class="h">首次加载需要几秒钟，请稍候</div></div>
 <div id="wx-toast"></div>
 <script>
 window.__WXGAME__ = ${cfg};
@@ -417,6 +426,77 @@ window.__WXGAME__ = ${cfg};
     clearTimeout(timer); timer = setTimeout(function () { el.classList.remove('show'); }, info.kind === 'loading' ? 1500 : 1600);
   };
   window.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  // ---- 启动加载遮罩：游戏真正画出非黑画面后自动淡出 ----
+  (function () {
+    var boot = document.getElementById('wx-boot');
+    var msg = document.getElementById('wx-boot-msg');
+    // 提前保存画布引用：部分引擎（Unity weapp-adapter）会改写 document.getElementById，之后再用 id 查找会找不到
+    var bootCanvas = document.getElementById('wx-canvas');
+    if (!boot) return;
+    var done = false;
+    var frames = 0;
+    function finish() {
+      if (done) return;
+      done = true;
+      boot.classList.add('done');
+      setTimeout(function () { boot.classList.add('gone'); }, 420);
+    }
+    window.__wxBootDone = finish;
+    // 记录每个 canvas 的绘图上下文（不在探针里 getContext，避免影响引擎选择 webgl/2d）
+    var ctxMap = new WeakMap();
+    var origGet = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type) {
+      var c = origGet.apply(this, arguments);
+      if (c) { try { ctxMap.set(this, { ctx: c, type: String(type) }); } catch (e) {} }
+      return c;
+    };
+    var rafNative = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : null;
+    var lastProbe = 0;
+    var px = null;
+    var pts = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.75], [0.25, 0.75], [0.75, 0.25]];
+    function probe(ts) {
+      if (done) return;
+      var now = (typeof ts === 'number' && ts) || performance.now();
+      if (now - lastProbe < 180) return;
+      lastProbe = now;
+      frames += 3;
+      if (msg) msg.textContent = frames > 240 ? '仍在加载，游戏资源较大请再稍候…' : '正在加载游戏…';
+      var c = bootCanvas;
+      var rec = c && ctxMap.get(c);
+      if (!c || !rec || c.width < 2 || c.height < 2) return;
+      var ctx = rec.ctx;
+      try {
+        if (rec.type === '2d') {
+          // Canvas2D 内容随时可读
+          for (var i = 0; i < pts.length; i++) {
+            var d = ctx.getImageData(Math.floor(c.width * pts[i][0]), Math.floor(c.height * pts[i][1]), 1, 1).data;
+            if (d[0] + d[1] + d[2] > 12 || d[3] > 16) { finish(); return; }
+          }
+        } else if (rec.type && rec.type.indexOf('webgl') >= 0) {
+          // 在游戏本帧渲染结束后立刻采样默认帧缓冲（preserveDrawingBuffer=false 也能读到当前帧）
+          if (!px) px = new Uint8Array(4);
+          ctx.bindFramebuffer(ctx.FRAMEBUFFER, null);
+          for (var j = 0; j < pts.length; j++) {
+            ctx.readPixels(Math.floor(c.width * pts[j][0]), Math.floor(c.height * pts[j][1]), 1, 1, ctx.RGBA, ctx.UNSIGNED_BYTE, px);
+            if (px[0] + px[1] + px[2] > 12) { finish(); return; }
+          }
+        }
+      } catch (e) {}
+    }
+    if (rafNative) {
+      window.requestAnimationFrame = function (cb) {
+        if (typeof cb !== 'function') return rafNative.call(window, cb);
+        return rafNative.call(window, function (ts) {
+          try { cb(ts); } finally { try { probe(ts); } catch (e) {} }
+        });
+      };
+    }
+    // 兜底：45 秒仍未检测到画面 / 用户已开始交互时收起遮罩
+    setTimeout(finish, 45000);
+    window.addEventListener('pointerdown', function () { setTimeout(finish, 400); }, { once: true, capture: true });
+    window.addEventListener('keydown', function () { setTimeout(finish, 400); }, { once: true, capture: true });
+  })();
 })();
 </script>
 <script src="/wxgame-runtime/shim.js"></script>

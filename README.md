@@ -191,6 +191,9 @@ Flash 已停止分发，现代浏览器也不再自带 Flash 插件，所以「�
   - **离线假后端**：游戏启动时发往外网的后端请求（登录 `getOpenID` 及 `openid / session_key / sk`、活动配置、资源清单、Unity 数据查询等）会被主进程与运行时统一重定向到本地假后端 `/wxmock`，由 `src/main/lib/wxmock.js` 按原接口的返回结构即时返回离线报文，既不等待网络也不破坏游戏流程。
   - **离线云存档**：只依赖 `wx.cloud.callFunction` 保存进度的单机小游戏（`loadGameV2 / saveGameV2 / qaResetSave`），运行时按云函数的返回格式在本地 `localStorage` 模拟，首次读档按新玩家处理，之后的存档写在本机，重启后继续。
   - **独立持久化存档**：每款小游戏使用各自的会话分区 `persist:wxplay-<游戏 id>`（数据目录 `Partitions/` 下），`localStorage` 与 `wxfile://usr` 虚拟文件系统中的存档跨启动保留；超过 1 MB 的文件、插件临时目录（`__PLUGIN_TMP__`）与 WebGL 缓存 bundle 不写入持久化，避免占满存储配额或拖慢启动。
+  - **Unity WebAudio 桥接**：Unity 官方转换插件会把 `window.AudioContext` 换成桥接 `wx.createWebAudioContext()` 的包装函数；此前垫片里的 `createWebAudioContext` 又去 `new window.AudioContext()`，造成无限递归，引擎判定「不支持 WebAudio」并让音频初始化报错（`Loading FSB failed`）。现在垫片在游戏脚本执行前保存原生 `AudioContext` 构造器供 `wx.createWebAudioContext()` 使用，Unity 游戏音频正常初始化。
+  - **启动加载遮罩**：小游戏壳页会先显示带游戏名与转圈的加载页，游戏真正画出非黑画面后自动淡出。实现方式是包装 `requestAnimationFrame`，在每帧引擎渲染结束后采样主画布（Canvas2D 用 `getImageData`，WebGL 用 `readPixels`），45 秒兜底或用户点击/按键时也会收起，加载较慢的 Unity 游戏不再一直黑屏。
+  - **键盘映射（方向键 / WASD）**：运行时把方向键与 WASD 映射成「在屏幕中心按住并朝 8 个方向拖动」的虚拟摇杆（合成 `wx.onTouchStart / onTouchMove / onTouchEnd` 触摸事件），用于移动游戏人物；同时两个方向键可组合成斜向，松开全部方向键即抬手。游戏自身监听的键盘事件照常透传，也保留鼠标拖动为触摸。
   - **加载速度说明**：Unity 类小游戏首次启动的几秒到十几秒停顿主要来自引擎首次编译 WebGL 着色器（`glGetProgramiv / glGetShaderiv`），属于 Unity WebGL 的固有开销，与网络请求无关；网络等待已由假后端即时响应，同一关卡第二次进入不会再重复编译那么久。
 
 ## 数据目录
@@ -350,6 +353,9 @@ A：可以。设置环境变量 `FLASHNEST_DATA_DIR` 指向任意目录；Window
 
 **Q：微信小游戏的存档保存在哪里？重启应用会丢吗？**
 A：每款小游戏使用独立的持久化会话分区 `Partitions/wxplay-<游戏 id>/`，`localStorage` 与虚拟文件系统里的存档跨启动保留，退出重开进度还在；超过 1 MB 的临时文件、插件临时目录与 WebGL 缓存 bundle 不写入持久化，避免占满配额或拖慢启动。
+
+**Q：可以用键盘控制微信小游戏里的人物吗？**
+A：可以。方向键（↑↓←→）或 W/A/S/D 会模拟在屏幕中心按住并朝对应方向（含四个斜向，共 8 方向）拖动，相当于虚拟摇杆；同时按两个方向键可斜着走，全部松开即停止。游戏本身支持的键盘操作以及鼠标拖动不受影响。
 
 **Q：为什么有些微信小游戏（Unity 引擎）首次加载要等几秒到十几秒？**
 A：主要耗时来自 Unity WebGL 首次编译着色器（CPU 采样中多为 `glGetProgramiv / glGetShaderiv`），属于引擎固有开销，与网络无关；网络等待已由本地离线假后端即时响应，同一关卡再次进入会明显加快。

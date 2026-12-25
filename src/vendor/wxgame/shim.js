@@ -14,6 +14,10 @@
   const NativeXHR = W.XMLHttpRequest;
   const NativeImage = W.Image;
   const NativeAudio = W.Audio;
+  // Unity 小游戏（官方转换插件）会把 window.AudioContext 换成「桥接到 wx.createWebAudioContext」的包装函数，
+  // 如果 createWebAudioContext 再去 new window.AudioContext 就会无限递归，引擎会判定浏览器不支持 WebAudio、
+  // 所有音频初始化报错。这里在游戏脚本执行前先保存原生构造器，供 createWebAudioContext 使用。
+  const NativeAudioContext = W.AudioContext || W.webkitAudioContext;
   const NativeCreateElement = document.createElement.bind(document);
   const NativeFetch = typeof W.fetch === 'function' ? W.fetch.bind(W) : null;
   // 提前保存原生 Image 的 src 读写器：个别引擎（Laya 3D 等）会把全局 HTMLImageElement 换成自己的类，
@@ -904,6 +908,68 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 键盘映射：方向键 / WASD → 屏幕中心的虚拟摇杆（8 方向触摸拖动）
+  // 手机小游戏普遍只处理触摸，PC 上用键盘映射成「按住中心并朝某方向拖动」即可控制人物移动。
+  // 游戏自身监听的键盘事件（keydown/keyup）不受影响，照常透传。
+  // ---------------------------------------------------------------------------
+  const KEYJOY_BITS = {
+    ArrowUp: 1, ArrowDown: 2, ArrowLeft: 4, ArrowRight: 8,
+    w: 1, s: 2, a: 4, d: 8, W: 1, S: 2, A: 4, D: 8,
+  };
+  function bindKeyJoystick() {
+    let mask = 0;
+    let active = false;
+    let ox = 0, oy = 0, tx = 0, ty = 0;
+    const TOUCH_ID = 1;
+    const mkTouch = (x, y) => ({ identifier: TOUCH_ID, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, force: 1 });
+    const fire = (type, x, y) => {
+      const t = mkTouch(x, y);
+      hub.emit('touch' + type, {
+        touches: (type === 'end' || type === 'cancel') ? [] : [t],
+        changedTouches: [t],
+        timeStamp: Date.now(),
+      });
+    };
+    const place = () => {
+      const w = Math.max(1, W.innerWidth);
+      const h = Math.max(1, W.innerHeight);
+      const radius = Math.max(36, Math.round(Math.min(w, h) * 0.16));
+      let dx = (mask & 8 ? 1 : 0) - (mask & 4 ? 1 : 0);
+      let dy = (mask & 2 ? 1 : 0) - (mask & 1 ? 1 : 0);
+      if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; }
+      ox = Math.round(w * 0.5);
+      oy = Math.round(h * 0.5);
+      tx = Math.round(ox + dx * radius);
+      ty = Math.round(oy + dy * radius);
+    };
+    const sync = () => {
+      if (!mask) {
+        if (active) { active = false; fire('end', tx, ty); }
+        return;
+      }
+      place();
+      if (!active) { active = true; fire('start', ox, oy); }
+      fire('move', tx, ty);
+    };
+    W.addEventListener('keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const bit = KEYJOY_BITS[e.key] || 0;
+      if (!bit) return;
+      if (String(e.key).indexOf('Arrow') === 0) e.preventDefault();
+      if (mask & bit) return; // 忽略系统连发的重复 keydown
+      mask |= bit;
+      sync();
+    }, true);
+    W.addEventListener('keyup', (e) => {
+      const bit = KEYJOY_BITS[e.key] || 0;
+      if (!bit || !(mask & bit)) return;
+      mask &= ~bit;
+      sync();
+    }, true);
+    W.addEventListener('blur', () => { if (mask) { mask = 0; sync(); } });
+  }
+
+  // ---------------------------------------------------------------------------
   // 广告：全部去掉；激励视频直接视为「已完整观看」，奖励立即到账
   // ---------------------------------------------------------------------------
   function makeAdBase(kind, opts) {
@@ -1479,7 +1545,7 @@
     createWorker() { return { postMessage() {}, onMessage() {}, onError() {}, onProcessKilled() {}, terminate() {} }; },
     getPrivateFileSystemManager() { return fsManager; },
     createInnerAudioContext,
-    createWebAudioContext() { const AC = W.AudioContext || W.webkitAudioContext; return AC ? new AC() : null; },
+    createWebAudioContext() { return NativeAudioContext ? new NativeAudioContext() : null; },
     createVideo(o) {
       const v = NativeCreateElement('video');
       v.playsInline = true; v.webkitPlaysInline = true;
@@ -1925,6 +1991,7 @@
   });
 
   bindInput();
+  bindKeyJoystick();
   // 启动后立刻在后台预取大资源（数据包 / wasm），赶在插件同步 readFileSync 前就绪
   prefetchUsrLarge();
   // 代码分包 wasm 提前异步编译，等游戏首次用到时同步实例化
