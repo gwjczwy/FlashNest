@@ -90,7 +90,9 @@ class Store {
     const dir = this.gameDir(game.id);
     const mainFile = game.kind === 'h5'
       ? path.join(dir, 'web-map.json')
-      : path.join(dir, game.fileName || 'game.swf');
+      : game.kind === 'wxgame'
+        ? path.join(dir, 'wx', 'game.js')
+        : path.join(dir, game.fileName || 'game.swf');
     return {
       ...game,
       exists: fs.existsSync(mainFile),

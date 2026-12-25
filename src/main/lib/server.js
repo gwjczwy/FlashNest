@@ -22,7 +22,90 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
   '.swf': 'application/x-shockwave-flash',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.plist': 'application/xml; charset=utf-8',
+  '.atlas': 'text/plain; charset=utf-8',
+  '.fnt': 'text/plain; charset=utf-8',
+  '.bin': 'application/octet-stream',
 };
+
+/** 小游戏静态资源：带 Range 支持（音频/视频可拖动）与 no-cache，文件必须位于 baseDir 内。 */
+function serveStaticFile(req, res, baseDir, relPath) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(relPath || '');
+  } catch {
+    decoded = relPath || '';
+  }
+  if (!decoded || decoded.includes('\0')) {
+    send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+    return;
+  }
+  const base = path.resolve(baseDir);
+  const target = path.resolve(base, decoded.replace(/^\/+/, ''));
+  if (target !== base && !target.startsWith(base + path.sep)) {
+    send(res, 403, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Forbidden');
+    return;
+  }
+  let stat;
+  try {
+    stat = fs.statSync(target);
+    if (!stat.isFile()) throw new Error('not a file');
+  } catch {
+    send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+    return;
+  }
+  const ext = path.extname(target).toLowerCase();
+  const headers = {
+    'Content-Type': MIME[ext] || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'no-cache',
+    'Access-Control-Allow-Origin': '*',
+  };
+  const range = req.headers.range;
+  if (range) {
+    const rm = /^bytes=(\d*)-(\d*)$/.exec(String(range).trim());
+    if (rm) {
+      let start = rm[1] === '' ? null : Number(rm[1]);
+      let end = rm[2] === '' ? null : Number(rm[2]);
+      if (start === null && end !== null) {
+        start = Math.max(0, stat.size - end);
+        end = stat.size - 1;
+      } else {
+        if (start === null) start = 0;
+        if (end === null || end >= stat.size) end = stat.size - 1;
+      }
+      if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < stat.size) {
+        res.writeHead(206, {
+          ...headers,
+          'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+          'Content-Length': end - start + 1,
+        });
+        if (req.method === 'HEAD') res.end();
+        else fs.createReadStream(target, { start, end }).pipe(res);
+        return;
+      }
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return;
+    }
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') res.end();
+  else fs.createReadStream(target).pipe(res);
+}
 
 const COVER_THEMES = [
   ['#1f9d55', '#0d6b3a', '#8ff0b2'],
@@ -235,6 +318,54 @@ ${drawer}
 </html>`;
 }
 
+/** 微信小游戏播放壳页：只提供舞台画布 + 运行时垫片，游戏包本身由 /wxgame/<id>/ 提供 */
+function wxgamePlayHtml(game) {
+  const appid = game.appid || '';
+  const cfg = JSON.stringify({
+    id: game.id,
+    root: `/wxgame/${encodeURIComponent(game.id)}`,
+    appid,
+    version: game.wxVersion || '',
+    title: game.title || '',
+    debug: process.env.FLASHNEST_WX_DEBUG === '1',
+  }).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; connect-src 'self' data: blob: https: http: ws: wss:; font-src 'self' data: blob:; worker-src 'self' blob:;">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>${escapeHtml(game.title || '微信小游戏')} · FlashNest</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;touch-action:none;-webkit-user-select:none;user-select:none}
+  #wx-stage{position:fixed;left:0;top:0;right:0;bottom:0;overflow:hidden;background:#000}
+  #wx-canvas{display:block;position:absolute;left:0;top:0;outline:none}
+  #wx-toast{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:70%;padding:10px 16px;border-radius:8px;background:rgba(17,17,17,.82);color:#fff;font:14px/1.5 "PingFang SC","Microsoft YaHei",sans-serif;text-align:center;pointer-events:none;opacity:0;transition:opacity .18s;z-index:9999;white-space:pre-wrap;word-break:break-word}
+  #wx-toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div id="wx-stage"><canvas id="wx-canvas"></canvas></div>
+<div id="wx-toast"></div>
+<script>
+window.__WXGAME__ = ${cfg};
+(function(){
+  var el = document.getElementById('wx-toast'); var timer = null;
+  window.__WXGAME__.onToast = function (info) {
+    if (!el || !info || !info.title) return;
+    el.textContent = info.title; el.classList.add('show');
+    clearTimeout(timer); timer = setTimeout(function () { el.classList.remove('show'); }, info.kind === 'loading' ? 1500 : 1600);
+  };
+  window.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+})();
+</script>
+<script src="/wxgame-runtime/shim.js"></script>
+<script src="/wxgame-runtime/runtime.js"></script>
+<script>window.__WXGAME_RUNTIME__.start();</script>
+</body>
+</html>`;
+}
+
 function send(res, status, headers, body) {
   res.writeHead(status, headers);
   if (body === undefined) res.end();
@@ -320,7 +451,8 @@ function serveH5File(req, res, filePath, meta = {}) {
   else fs.createReadStream(filePath).pipe(res);
 }
 
-function createLocalServer({ store, vendorDir, fetchRemote }) {
+function createLocalServer({ store, vendorDir, fetchRemote, wxRuntimeDir }) {
+  const wxRuntimeRoot = path.resolve(wxRuntimeDir || path.join(__dirname, '..', '..', 'vendor', 'wxgame'));
   let port = 0;
   // H5 游戏资源索引缓存：id -> { stamp, mapFile, dir, map, index }
   const h5StateCache = new Map();
@@ -571,6 +703,115 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
         return;
       }
 
+      // ---- 微信小游戏：运行时资源 ----
+      if (pathname.startsWith('/wxgame-runtime/')) {
+        const name = pathname.slice('/wxgame-runtime/'.length);
+        if (!/^[a-z0-9_.\-]+$/i.test(name) || name.includes('..')) {
+          send(res, 400, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Bad path');
+          return;
+        }
+        serveStaticFile(req, res, wxRuntimeRoot, name);
+        return;
+      }
+
+      // ---- 微信小游戏：包内文件清单（运行时垫片据此判断“包内自带文件”是否存在）----
+      m = /^\/wxgame-list\/([a-z0-9_\-]+)\.json$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        if (!game || game.kind !== 'wxgame') {
+          send(res, 404, { 'Content-Type': 'application/json; charset=utf-8' }, '[]');
+          return;
+        }
+        const baseDir = path.join(store.gameDir(game.id), 'wx');
+        const list = [];
+        const walk = (dir, rel, depth) => {
+          if (depth > 12) return;
+          let entries = [];
+          try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const ent of entries) {
+            const childRel = rel ? rel + '/' + ent.name : ent.name;
+            if (ent.isDirectory()) walk(path.join(dir, ent.name), childRel, depth + 1);
+            else if (ent.isFile()) list.push(childRel);
+          }
+        };
+        walk(baseDir, '', 0);
+        send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(list));
+        return;
+      }
+
+      // ---- 微信小游戏：从本机微信导入的运行数据（/wxgame-usr-list/<id>.json、/wxgame-usr/<id>/<路径>）----
+      m = /^\/wxgame-usr-list\/([a-z0-9_\-]+)\.json$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        const list = [];
+        if (game && game.kind === 'wxgame') {
+          const usrRoot = path.join(store.gameDir(game.id), 'wxdata', 'usr');
+          const walk = (dir, rel, depth) => {
+            if (depth > 12) return;
+            let entries = [];
+            try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+            for (const ent of entries) {
+              const childRel = rel ? rel + '/' + ent.name : ent.name;
+              if (ent.isDirectory()) walk(path.join(dir, ent.name), childRel, depth + 1);
+              else if (ent.isFile()) list.push(childRel);
+            }
+          };
+          walk(usrRoot, '', 0);
+        }
+        send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(list));
+        return;
+      }
+      const wxusrm = /^\/wxgame-usr\/([a-z0-9_\-]+)\/(.*)$/i.exec(pathname);
+      if (wxusrm) {
+        const game = store.getGame(wxusrm[1]);
+        if (!game || game.kind !== 'wxgame') {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        serveStaticFile(req, res, path.join(store.gameDir(game.id), 'wxdata', 'usr'), wxusrm[2] || '');
+        return;
+      }
+
+      // ---- 微信小游戏：base64 读取（运行时垫片做同步二进制读取用，避免文本编码破坏字节）----
+      const wxbm = /^\/wxgame(?:-usr)?-b64\/([a-z0-9_\-]+)\/(.*)$/i.exec(pathname);
+      if (wxbm) {
+        const game = store.getGame(wxbm[1]);
+        if (!game || game.kind !== 'wxgame') {
+          send(res, 404, { 'Content-Type': 'application/json; charset=utf-8' }, '{}');
+          return;
+        }
+        const isUsr = pathname.startsWith('/wxgame-usr-b64/');
+        const baseDir = path.resolve(isUsr ? path.join(store.gameDir(game.id), 'wxdata', 'usr') : path.join(store.gameDir(game.id), 'wx'));
+        const target = path.resolve(baseDir, String(wxbm[2] || '').replace(/^\/+/, ''));
+        if (!(target === baseDir || target.startsWith(baseDir + path.sep))) {
+          send(res, 403, { 'Content-Type': 'application/json; charset=utf-8' }, '{}');
+          return;
+        }
+        try {
+          const stat = fs.statSync(target);
+          if (!stat.isFile() || stat.size > 80 * 1024 * 1024) throw new Error('bad file');
+          const b64 = fs.readFileSync(target).toString('base64');
+          send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ b64 }));
+        } catch {
+          send(res, 404, { 'Content-Type': 'application/json; charset=utf-8' }, '{}');
+        }
+        return;
+      }
+
+      // ---- 微信小游戏：解包后的游戏包文件（/wxgame/<id>/game.js、__plugin__/...、res/...）----
+      const wxm = /^\/wxgame\/([a-z0-9_\-]+)\/(.*)$/i.exec(pathname);
+      if (wxm) {
+        const game = store.getGame(wxm[1]);
+        if (!game || game.kind !== 'wxgame') {
+          send(res, 404, { 'Content-Type': 'text/plain; charset=utf-8' }, 'Not found');
+          return;
+        }
+        const rel = wxm[2] || '';
+        const baseDir = path.join(store.gameDir(game.id), 'wx');
+        serveStaticFile(req, res, baseDir, rel);
+        return;
+      }
+
       m = /^\/play\/([a-z0-9_\-]+)$/i.exec(pathname);
       if (m) {
         const game = store.getGame(m[1]);
@@ -579,10 +820,14 @@ function createLocalServer({ store, vendorDir, fetchRemote }) {
           return;
         }
         const engineParam = url.searchParams.get('engine');
-        const engine = engineParam === 'ruffle' ? 'ruffle' : engineParam === 'h5' ? 'h5' : 'flash';
         const embed = url.searchParams.get('embed') === '1';
+        let engine;
+        if (game.kind === 'wxgame') engine = 'wxgame';
+        else engine = engineParam === 'ruffle' ? 'ruffle' : engineParam === 'h5' ? 'h5' : 'flash';
         let html;
-        if (engine === 'h5') {
+        if (engine === 'wxgame') {
+          html = wxgamePlayHtml(game);
+        } else if (engine === 'h5') {
           const state = loadH5(game.id);
           const entryRec = state && (state.index.byKey.get(state.map.entryKey) || state.index.byBase.get(state.map.entryKey));
           if (!entryRec) {

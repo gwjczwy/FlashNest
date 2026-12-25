@@ -303,7 +303,7 @@ class LauncherService {
    * 老记录点「开始游戏」就能直接玩，不用用户重新保存。
    */
   async ensureUnwrapped(game) {
-    if (!game || game.kind === 'h5' || game.unwrapped) return game;
+    if (!game || game.kind === 'h5' || game.kind === 'wxgame' || game.unwrapped) return game;
     const filePath = path.join(this.store.gameDir(game.id), game.fileName || 'game.swf');
     let buffer;
     try {
@@ -356,6 +356,12 @@ class LauncherService {
     if (game.kind === 'h5') {
       await this.openH5(game);
       return { ok: true, engine: 'h5', game: this.record(id) };
+    }
+
+    // 微信小游戏：本地服务里的离线运行时（wx API 垫片 + 去广告），独立窗口
+    if (game.kind === 'wxgame') {
+      await this.openWxGame(game);
+      return { ok: true, engine: 'wxgame', game: this.record(id) };
     }
 
     const prefs = this.store.getPrefs();
@@ -630,6 +636,122 @@ class LauncherService {
 
     // 用带右侧指南伸缩框的本地壳页包住 H5 入口（iframe 里跑真实游戏）
     const shellUrl = `${localBase}/play/${encodeURIComponent(game.id)}?engine=h5`;
+    win.loadURL(shellUrl).catch(() => {});
+    return Promise.resolve({ reused: false });
+  }
+
+  /**
+   * 微信小游戏播放窗口：
+   * - 本地服务提供解包后的游戏包（/wxgame/<id>/...）和运行时垫片（/wxgame-runtime/...）；
+   * - 独立会话里拦截广告 / 统计域名，广告位不加载，激励视频由垫片直接按“已看完”回调发奖；
+   * - 不携带任何微信登录态，完全离线可玩。
+   */
+  async openWxGame(game) {
+    const key = 'wxplay:' + game.id;
+    const existing = this.playWindows.get(key);
+    if (existing && !existing.isDestroyed()) {
+      if (existing.isMinimized()) existing.restore();
+      existing.focus();
+      return Promise.resolve({ reused: true });
+    }
+    const localBase = `http://127.0.0.1:${this.localServer.port}`;
+    const sess = session.fromPartition(`wxplay-${game.id}-${Date.now().toString(36)}`);
+    const debug = process.env.FLASHNEST_WX_DEBUG === '1';
+    // 去广告：广告 / 统计域名一律不请求（运行时垫片里还有一层拦截）
+    const AD_BLOCK = [
+      /(^|\.)ad\.weixin\.qq\.com$/i, /(^|\.)adsmind\.gdtimg\.com$/i, /(^|\.)adsmind\.qq\.com$/i,
+      /(^|\.)gdt\.qq\.com$/i, /(^|\.)wxad\.qq\.com$/i, /(^|\.)e\.qq\.com$/i, /(^|\.)ad\.qq\.com$/i,
+      /(^|\.)ads\.tencent\.com$/i, /(^|\.)pgdt\.gtimg\.cn$/i, /(^|\.)union\.qq\.com$/i,
+      /(^|\.)adx\.qq\.com$/i, /(^|\.)tads\.qq\.com$/i, /(^|\.)gdtimg\.com$/i,
+      /(^|\.)ad\.weixin\.qq\.com$/i,
+    ];
+    sess.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      try {
+        const u = new URL(details.url);
+        const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+        if (!isLocal && AD_BLOCK.some((re) => re.test(u.hostname))) {
+          if (debug) console.log('[wxplay] block ad request', details.url.slice(0, 140));
+          callback({ cancel: true });
+          return;
+        }
+        if (!isLocal && /(^|\.)(ad|ads|adx|gdt|advert)[.-]/i.test(u.hostname)) {
+          if (debug) console.log('[wxplay] block ad-like request', details.url.slice(0, 140));
+          callback({ cancel: true });
+          return;
+        }
+      } catch {
+        /* ignore */
+      }
+      callback({});
+    });
+
+    const work = screen.getPrimaryDisplay().workAreaSize;
+    const maxW = Math.max(480, Math.min(1280, work.width - 60));
+    const maxH = Math.max(480, Math.min(960, work.height - 80));
+    let contentW;
+    let contentH;
+    if (game.orientation === 'landscape') {
+      contentW = Math.min(1000, maxW);
+      contentH = Math.round(contentW * 9 / 16);
+      if (contentH > maxH) { contentH = maxH; contentW = Math.round(contentH * 16 / 9); }
+    } else {
+      contentH = Math.min(780, maxH);
+      contentW = Math.round(contentH * 9 / 16);
+      if (contentW > maxW) { contentW = maxW; contentH = Math.round(contentW * 16 / 9); }
+      contentW = Math.max(360, contentW);
+    }
+
+    const win = new BrowserWindow({
+      width: contentW,
+      height: contentH,
+      useContentSize: true,
+      minWidth: Math.min(360, contentW),
+      minHeight: Math.min(480, contentH),
+      show: false,
+      title: `${game.title} · 微信小游戏`,
+      backgroundColor: '#000000',
+      autoHideMenuBar: true,
+      webPreferences: {
+        session: sess,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        autoplayPolicy: 'no-user-gesture-required',
+        backgroundThrottling: false,
+        spellcheck: false,
+      },
+    });
+    win.setMenuBarVisibility(false);
+    win.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url) && !url.startsWith(localBase)) shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      const k = String(input.key || '').toLowerCase();
+      if (k === 'f5' || ((input.control || input.meta) && k === 'r')) {
+        win.webContents.reload();
+        event.preventDefault();
+      } else if (k === 'f11') {
+        win.setFullScreen(!win.isFullScreen());
+        event.preventDefault();
+      } else if (k === 'escape' && win.isFullScreen()) {
+        win.setFullScreen(false);
+      }
+    });
+    if (debug) {
+      win.webContents.on('console-message', (_e, level, message, line, sourceId) => {
+        console.log(`[wxplay:${level}] ${message} (${String(sourceId || '').split('/').pop()}:${line})`);
+      });
+      win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+        console.log('[wxplay] did-fail-load', code, desc, url);
+      });
+    }
+    win.once('ready-to-show', () => win.show());
+    win.on('closed', () => this.playWindows.delete(key));
+    this.playWindows.set(key, win);
+
+    const shellUrl = `${localBase}/play/${encodeURIComponent(game.id)}?engine=wxgame`;
     win.loadURL(shellUrl).catch(() => {});
     return Promise.resolve({ reused: false });
   }

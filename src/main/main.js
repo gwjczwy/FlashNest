@@ -17,6 +17,7 @@ const { LoginKeeper } = require('./lib/login');
 const { captureH5 } = require('./lib/h5');
 const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
+const wxgame = require('./lib/wxgame');
 
 const APP_NAME = 'FlashNest';
 app.setName(APP_NAME);
@@ -34,6 +35,31 @@ let localServer = null;
 let sniffer = null;
 let launcher = null;
 let loginKeeper = null;
+
+function wxCatalog() {
+  return wxgame.loadCatalog(store.dataDir);
+}
+
+function wxInstalledMap() {
+  const map = new Map();
+  for (const g of store.getGames()) {
+    if (g && g.kind === 'wxgame' && g.appid) map.set(g.appid, g);
+  }
+  return map;
+}
+
+function wxLocalScan() {
+  const catalog = wxCatalog();
+  const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+  const installed = wxInstalledMap();
+  return {
+    ...scan,
+    games: scan.games.map((g) => {
+      const have = installed.get(g.appid);
+      return { ...g, installed: !!have, installedId: have ? have.id : '' };
+    }),
+  };
+}
 
 function resolveDataDir() {
   if (process.env.FLASHNEST_DATA_DIR) return path.resolve(process.env.FLASHNEST_DATA_DIR);
@@ -299,7 +325,7 @@ function registerIpc() {
       if (typeof patch.lastOnlineUrl === 'string' && /^https?:\/\//i.test(patch.lastOnlineUrl)) {
         allowed.lastOnlineUrl = patch.lastOnlineUrl;
       }
-      if (['home', 'local', 'online', 'settings'].includes(patch.lastPage)) allowed.lastPage = patch.lastPage;
+      if (['home', 'local', 'online', 'wx', 'settings'].includes(patch.lastPage)) allowed.lastPage = patch.lastPage;
       if (typeof patch.sidebarCollapsed === 'boolean') allowed.sidebarCollapsed = patch.sidebarCollapsed;
       if (typeof patch.sniffCollapsed === 'boolean') allowed.sniffCollapsed = patch.sniffCollapsed;
     }
@@ -344,6 +370,51 @@ function registerIpc() {
   wrapHandler('sniff:context', async (context) => {
     sniffer.setContext(context);
     return {};
+  });
+
+  // ---- 微信小游戏：本机扫描 / 添加 / 免登录搜索 / 公开镜像下载 ----
+  wrapHandler('wx:scan', async () => {
+    const scan = wxLocalScan();
+    return { ...scan, wxInstalled: Array.from(wxInstalledMap().keys()) };
+  });
+
+  wrapHandler('wx:add', async ({ appid }) => {
+    if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
+    const catalog = wxCatalog();
+    const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+    const item = scan.games.find((g) => g.appid === appid);
+    if (!item) throw new AppError('NOT_FOUND', '本机微信缓存里找不到这个小游戏，可能已被清理，请重新扫描');
+    const result = wxgame.installLocalGame({ store, catalog, item });
+    return { ...result, state: currentState() };
+  });
+
+  wrapHandler('wx:search', async ({ query }) => {
+    const catalog = wxCatalog();
+    const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+    const localByAppid = new Map(scan.games.map((g) => [g.appid, g]));
+    const result = wxgame.searchWxGames(query || '', {
+      catalog,
+      localByAppid,
+      games: store.getGames(),
+    });
+    return result;
+  });
+
+  wrapHandler('wx:download', async ({ appid }) => {
+    if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
+    const catalog = wxCatalog();
+    const entry = catalog.get(appid);
+    if (!entry) throw new AppError('NOT_FOUND', '目录里没有这个小游戏');
+    if (!entry.pkgUrl) throw new AppError('NOT_AVAILABLE', '这个小游戏暂时没有免登录的公开下载源');
+    const existing = wxgame.findExistingGame(store, appid);
+    if (existing) return { game: existing, duplicate: true, state: currentState() };
+    const got = await http.fetchBinary(entry.pkgUrl, { timeout: 120000, maxBytes: 100 * 1024 * 1024 });
+    if (!got || !got.buffer || !got.buffer.length) throw new AppError('DOWNLOAD_FAILED', '下载小游戏包失败，请检查网络后重试');
+    const result = wxgame.installMirrorPackage({ store, catalog, entry, pkgBuffer: got.buffer, version: 'mirror' });
+    try {
+      await wxgame.downloadEntryCover({ store, http, game: result.game, entry });
+    } catch { /* 封面失败不影响游戏 */ }
+    return { ...result, state: currentState() };
   });
 }
 

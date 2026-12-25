@@ -52,6 +52,11 @@
         <span class="nav-label">在线游戏</span>
         <span class="nav-pill"><i></i>嗅探</span>
       </button>
+      <button class="nav-item" data-nav="wx" type="button" title="微信小游戏">
+        <span class="nav-ico" data-ico="wechat"></span>
+        <span class="nav-label">微信小游戏</span>
+        <span class="nav-pill"><i></i>免登录</span>
+      </button>
       <div class="nav-divider"></div>
       <button class="nav-item" data-nav="settings" type="button" title="设置">
         <span class="nav-ico" data-ico="settings"></span>
@@ -226,6 +231,50 @@
               <div class="sniff-foot"><span data-ico="shield"></span>嗅探只读取游戏文件地址，不会上传任何数据</div>
             </div>
           </aside>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="page-wx" data-page="wx">
+      <div class="page-inner wx-inner">
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">WECHAT MINI GAMES</div>
+            <h1>微信小游戏</h1>
+            <p>把本机微信里缓存的小游戏一键收进本地库，离线也能打开；也可以免登录搜索微信小游戏，不需要微信账号、Token 或 Cookie。</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-primary" id="wx-scan-btn" type="button"><span data-ico="scan"></span>一键扫描本地微信小游戏</button>
+          </div>
+        </div>
+
+        <div class="wx-layout">
+          <section class="wx-panel wx-local-panel">
+            <div class="wx-panel-head">
+              <div>
+                <h3>本机微信缓存 <span class="count-badge" id="wx-local-count">0</span></h3>
+                <p>扫描本机微信已下载的小游戏包，点「添加到本地」后就能在本地库里离线打开。</p>
+              </div>
+              <span class="wx-safe-tag"><span data-ico="shield"></span>只读本地缓存</span>
+            </div>
+            <div id="wx-local-body" class="wx-local-body"></div>
+          </section>
+
+          <section class="wx-panel wx-search-panel">
+            <div class="wx-panel-head">
+              <div>
+                <h3>搜索微信小游戏</h3>
+                <p>免登录搜索公开目录；有公开下载源的小游戏可以直接下载到本地。</p>
+              </div>
+              <span class="wx-safe-tag"><span data-ico="wifi"></span>免登录</span>
+            </div>
+            <div class="search-field wx-search-field">
+              <span class="search-ico" data-ico="search"></span>
+              <input id="wx-search" type="text" placeholder="搜索游戏名或简介，例如：跳一跳、羊了个羊…" autocomplete="off" spellcheck="false">
+              <button class="field-clear" id="wx-search-clear" type="button" hidden aria-label="清空搜索"><span data-ico="close"></span></button>
+            </div>
+            <div id="wx-search-results" class="wx-results"></div>
+          </section>
         </div>
       </div>
     </section>

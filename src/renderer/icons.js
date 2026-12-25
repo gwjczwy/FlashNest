@@ -47,6 +47,7 @@
     list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"/>',
     copy: '<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
     gift: '<rect x="4" y="8.5" width="16" height="4" rx="1"/><path d="M5.5 12.5V19a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-6.5"/><path d="M12 8.5V20"/><path d="M12 8.5H8.4a2 2 0 1 1 0-4c2.3 0 3.6 4 3.6 4Zm0 0h3.6a2 2 0 1 0 0-4c-2.3 0-3.6 4-3.6 4Z"/>',
+    wechat: '<path d="M9.4 4.5c-3.6 0-6.4 2.4-6.4 5.3 0 1.7.9 3.2 2.4 4.1l-.6 2.4 2.7-1.4c.6.1 1.2.2 1.9.2 3.5 0 6.4-2.4 6.4-5.3S12.9 4.5 9.4 4.5Z"/><path d="M14.8 8.6c3.2.3 5.6 2.4 5.6 5 0 1.4-.7 2.6-1.8 3.5l.5 2-2.2-1.1c-.6.2-1.2.2-1.9.2-2 0-3.7-.8-4.8-2"/>',
     book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/><path d="M8 7.5h8M8 11h5"/>',
   };
 

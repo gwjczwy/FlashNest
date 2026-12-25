@@ -44,6 +44,17 @@
     modalCover: '',
     modalLocked: false,
     parsing: false,
+    wxScan: null,
+    wxScanning: false,
+    wxScanError: '',
+    wxScanned: false,
+    wxSearchQuery: '',
+    wxSearching: false,
+    wxSearched: false,
+    wxResults: [],
+    wxSearchError: '',
+    wxSearchSeq: 0,
+    wxBusy: {},
   };
 
   // ---------------------------------------------------------------------------
@@ -270,6 +281,7 @@
     if (state.page === 'home') renderHome();
     else if (state.page === 'local') renderLocal();
     else if (state.page === 'online') renderOnlineDynamic();
+    else if (state.page === 'wx') renderWx();
     else if (state.page === 'settings') renderSettings();
   }
 
@@ -320,7 +332,7 @@
 
   function go(page, options) {
     const opts = options || {};
-    const target = ['home', 'local', 'online', 'settings'].includes(page) ? page : 'home';
+    const target = ['home', 'local', 'online', 'wx', 'settings'].includes(page) ? page : 'home';
     state.page = target;
     state.openMenuId = null;
     $$('.page').forEach((p) => p.classList.toggle('active', p.dataset.page === target));
@@ -331,6 +343,7 @@
     if (target === 'home') renderHome();
     else if (target === 'local') renderLocal();
     else if (target === 'online') enterOnline();
+    else if (target === 'wx') enterWx();
     else if (target === 'settings') renderSettings();
 
     if (!opts.skipSave) {
@@ -794,10 +807,12 @@
       if (state.page === 'home') renderHome();
       else if (state.page === 'local') renderLocalBody();
       else if (state.page === 'online') renderOnlineDynamic();
+      else if (state.page === 'wx') renderWx();
       // 同步一次统计数字（播放次数、最近启动）
       api.getState().then((fresh) => { if (fresh && fresh.ok) applyState(fresh); }).catch(() => {});
       if (res.engine === 'compatible') showToast('已用内置兼容内核打开游戏', 'info');
       else if (res.engine === 'h5') showToast('已打开 H5 小游戏', 'success');
+      else if (res.engine === 'wxgame') showToast('已打开微信小游戏', 'success');
       else if (res.engine === 'player') showToast('已用本机 Flash 播放器启动游戏', 'success');
       else if (res.engine === 'browser') showToast('已用支持 Flash 的浏览器打开本地游戏', 'success');
       return;
@@ -1008,6 +1023,7 @@
         <span class="card-play-overlay">${icon('play', 20)}</span>
         <span class="card-cat">${escapeHtml(game.category || '其他')}</span>
         ${game.kind === 'h5' ? '<span class="card-kind">H5</span>' : ''}
+        ${game.kind === 'wxgame' ? '<span class="card-kind wx">WX</span>' : ''}
         ${missing ? '<span class="missing-badge">文件缺失</span>' : `<button class="fav-btn ${game.favorite ? 'active' : ''}" data-action="fav" data-id="${escapeHtml(game.id)}" type="button" title="${game.favorite ? '取消收藏' : '收藏'}">${icon('heart', 15)}</button>`}
       </div>
       <div class="card-body">
@@ -1900,6 +1916,304 @@
   }
 
   // ---------------------------------------------------------------------------
+  // 微信小游戏页
+  // ---------------------------------------------------------------------------
+
+  function wxInstalledGame(appid) {
+    return (state.games || []).find((g) => g && g.kind === 'wxgame' && g.appid === appid) || null;
+  }
+
+  function wxIconHtml(iconUrl, name) {
+    const fallback = placeholderCover(name || '微信小游戏', '微信小游戏');
+    const src = iconUrl && /^(https?:|data:)/i.test(iconUrl) ? iconUrl : fallback;
+    return `<span class="wx-icon"><img src="${escapeHtml(src)}" alt="" data-wx-icon data-fallback="${escapeHtml(fallback)}" draggable="false"></span>`;
+  }
+
+  function bindWxIcons(root) {
+    $$('[data-wx-icon]', root || document).forEach((img) => {
+      if (img.dataset.bound) return;
+      img.dataset.bound = '1';
+      img.addEventListener('error', () => {
+        const fb = img.dataset.fallback;
+        if (fb && img.src !== fb) img.src = fb;
+      });
+    });
+  }
+
+  function wxLocalRowHtml(item) {
+    const installed = wxInstalledGame(item.appid) || (item.installed ? { id: item.installedId } : null);
+    const meta = [
+      item.version ? '版本 ' + item.version : '',
+      item.engine || '',
+      item.size ? formatBytes(item.size) : '',
+      item.usrSize ? '含运行缓存' : '',
+    ].filter(Boolean).join(' · ');
+    const desc = item.desc || '本机微信缓存的小游戏，已解包到本地即可离线启动。';
+    const action = installed
+      ? `<button class="wx-action-btn ghost" data-wx-action="play" data-id="${escapeHtml(installed.id)}" type="button">${icon('play', 13)}打开</button>`
+      : `<button class="wx-action-btn" data-wx-action="add-local" data-appid="${escapeHtml(item.appid)}" type="button">${icon('plus', 13)}添加到本地</button>`;
+    return `<article class="wx-row">
+      ${wxIconHtml(item.icon, item.name)}
+      <div class="wx-info">
+        <div class="wx-name-row"><span class="wx-name">${escapeHtml(item.name)}</span>${installed ? '<span class="wx-tag ok">已添加</span>' : ''}</div>
+        <div class="wx-desc">${escapeHtml(desc)}</div>
+        <div class="wx-meta">${escapeHtml(meta)}${item.appid ? ` · ${escapeHtml(item.appid)}` : ''}</div>
+      </div>
+      <div class="wx-row-actions">${action}</div>
+    </article>`;
+  }
+
+  function renderWxLocal() {
+    const host = $('#wx-local-body');
+    const countEl = $('#wx-local-count');
+    if (!host) return;
+    const scan = state.wxScan;
+    if (countEl) countEl.textContent = scan && Array.isArray(scan.games) ? String(scan.games.length) : '0';
+    if (state.wxScanning && !scan) {
+      host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在扫描本机微信缓存里的小游戏…</span></div>`;
+      return;
+    }
+    if (state.wxScanError) {
+      host.innerHTML = `<div class="wx-empty">${icon('alert', 26)}<h4>扫描失败</h4><p>${escapeHtml(state.wxScanError)}</p></div>`;
+      return;
+    }
+    if (!state.wxScanned || !scan) {
+      host.innerHTML = `<div class="wx-empty">${icon('scan', 28)}<h4>还没有扫描</h4><p>点右上角「一键扫描本地微信小游戏」，会自动查找本机微信缓存里的游戏包。</p><button class="wx-action-btn" data-wx-action="scan" type="button">${icon('scan', 13)}开始扫描</button></div>`;
+      return;
+    }
+    if (!scan.games.length) {
+      host.innerHTML = `<div class="wx-empty">${icon('wechat', 28)}<h4>没有在本机微信缓存里找到小游戏</h4><p>这台电脑的微信里还没有缓存小游戏，或者微信版本较新、缓存目录不同。可以先用右侧的免登录搜索看看。</p><button class="wx-action-btn" data-wx-action="scan" type="button">${icon('refresh', 13)}重新扫描</button></div>`;
+      return;
+    }
+    const miniNote = scan.miniPrograms > 0 ? `<div class="wx-note">${icon('info', 13)}已跳过 ${scan.miniPrograms} 个普通小程序，只列出小游戏。</div>` : '';
+    host.innerHTML = miniNote + `<div class="wx-list">${scan.games.map(wxLocalRowHtml).join('')}</div>`;
+    bindWxIcons(host);
+  }
+
+  function wxResultRowHtml(item) {
+    const installed = wxInstalledGame(item.appid);
+    const busy = !!state.wxBusy[item.appid];
+    let button = '';
+    let tag = '';
+    if (installed) {
+      button = `<button class="wx-action-btn ghost" data-wx-action="play" data-id="${escapeHtml(installed.id)}" type="button">${icon('play', 13)}打开</button>`;
+      tag = '<span class="wx-tag ok">已添加</span>';
+    } else if (item.status === 'local') {
+      button = `<button class="wx-action-btn" data-wx-action="add-local" data-appid="${escapeHtml(item.appid)}" type="button">${icon('plus', 13)}添加到本地</button>`;
+      tag = '<span class="wx-tag blue">本机已有缓存</span>';
+    } else if (item.downloadable) {
+      button = `<button class="wx-action-btn" data-wx-action="download" data-appid="${escapeHtml(item.appid)}" type="button" ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner"></span>下载中…' : icon('download', 13) + '下载'}</button>`;
+      tag = `<span class="wx-tag">${escapeHtml(item.mirror || '公开下载源')}</span>`;
+    } else {
+      button = `<button class="wx-action-btn ghost" type="button" disabled title="目前没有免登录的公开下载源">暂无下载源</button>`;
+    }
+    const iconUrl = item.icon || (item.status === 'local' && (state.wxScan && state.wxScan.games.find((g) => g.appid === item.appid) || {}).icon) || '';
+    return `<article class="wx-row wx-result-row">
+      ${wxIconHtml(iconUrl, item.name)}
+      <div class="wx-info">
+        <div class="wx-name-row"><span class="wx-name">${escapeHtml(item.name)}</span>${tag}</div>
+        <div class="wx-desc">${escapeHtml(item.desc || '微信小游戏')}</div>
+        <div class="wx-meta">${escapeHtml(item.appid)}${item.pkgNote ? ' · ' + escapeHtml(item.pkgNote) : ''}</div>
+      </div>
+      <div class="wx-row-actions">${button}</div>
+    </article>`;
+  }
+
+  function renderWxSearchResults() {
+    const host = $('#wx-search-results');
+    if (!host) return;
+    if (state.wxSearching && !state.wxResults.length) {
+      host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在搜索微信小游戏…</span></div>`;
+      return;
+    }
+    if (state.wxSearchError) {
+      host.innerHTML = `<div class="wx-empty">${icon('alert', 26)}<h4>搜索失败</h4><p>${escapeHtml(state.wxSearchError)}</p></div>`;
+      return;
+    }
+    if (!state.wxSearched) {
+      host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在加载微信小游戏目录…</span></div>`;
+      return;
+    }
+    if (!state.wxResults.length) {
+      const q = state.wxSearchQuery.trim();
+      host.innerHTML = `<div class="wx-empty">${icon('search', 28)}<h4>没有找到${q ? '「' + escapeHtml(q) + '」' : ''}相关的小游戏</h4><p>换个关键词试试；目录只收录公开可查的微信小游戏，不需要登录微信。</p></div>`;
+      return;
+    }
+    const note = state.wxSearching ? '<div class="wx-note"><span class="spinner sm"></span>正在更新搜索结果…</div>' : '';
+    host.innerHTML = note + `<div class="wx-list">${state.wxResults.map(wxResultRowHtml).join('')}</div>`;
+    bindWxIcons(host);
+  }
+
+  function renderWx() {
+    const input = $('#wx-search');
+    if (input && input.value !== state.wxSearchQuery) input.value = state.wxSearchQuery;
+    const clear = $('#wx-search-clear');
+    if (clear) clear.hidden = !state.wxSearchQuery;
+    renderWxLocal();
+    renderWxSearchResults();
+  }
+
+  async function wxScanFlow(button) {
+    if (state.wxScanning) return;
+    state.wxScanning = true;
+    state.wxScanError = '';
+    const restore = button && button.isConnected ? setButtonBusy(button, '正在扫描…') : null;
+    renderWxLocal();
+    try {
+      const res = await api.wxScan();
+      if (!res || !res.ok) {
+        state.wxScanError = (res && res.error && res.error.message) || '扫描本机微信缓存失败';
+        showToast(state.wxScanError, 'error');
+      } else {
+        state.wxScan = res;
+        state.wxScanned = true;
+        const games = Array.isArray(res.games) ? res.games : [];
+        showToast(games.length
+          ? `扫描到 ${games.length} 个本机小游戏${res.miniPrograms ? '，已跳过 ' + res.miniPrograms + ' 个普通小程序' : ''}`
+          : '没有在本机微信缓存里扫到小游戏', games.length ? 'success' : 'info');
+      }
+    } catch (error) {
+      state.wxScanError = '扫描本机微信缓存时出错：' + (error && error.message ? error.message : '未知错误');
+      showToast(state.wxScanError, 'error');
+    }
+    state.wxScanning = false;
+    if (restore) restore();
+    renderWxLocal();
+  }
+
+  async function wxAddFlow(appid, button) {
+    if (!appid || state.wxBusy[appid]) return;
+    state.wxBusy[appid] = true;
+    const restore = button && button.isConnected ? setButtonBusy(button, '正在添加…') : null;
+    try {
+      const res = await api.wxAdd(appid);
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '添加到本地失败', 'error');
+        return;
+      }
+      if (res.state) applyState(res.state);
+      if (res.game && state.wxScan && Array.isArray(state.wxScan.games)) {
+        const it = state.wxScan.games.find((g) => g.appid === appid);
+        if (it) { it.installed = true; it.installedId = res.game.id; }
+      }
+      showToast(res.duplicate ? '已经在本地库里了' : `已添加「${res.game ? res.game.title : '小游戏'}」到本地库，可以在本地游戏里打开`, 'success');
+    } catch (error) {
+      showToast('添加小游戏时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
+    } finally {
+      delete state.wxBusy[appid];
+      if (restore) restore();
+      if (state.page === 'wx') renderWx();
+    }
+  }
+
+  async function wxDownloadFlow(appid, button) {
+    if (!appid || state.wxBusy[appid]) return;
+    state.wxBusy[appid] = true;
+    renderWx();
+    try {
+      const res = await api.wxDownload(appid);
+      if (!res || !res.ok) {
+        showToast((res && res.error && res.error.message) || '下载小游戏失败', 'error');
+        return;
+      }
+      if (res.state) applyState(res.state);
+      showToast(res.duplicate ? '这个小游戏已经在本地库里了' : `已下载「${res.game ? res.game.title : '小游戏'}」到本地库`, 'success');
+      // 本地库变了，更新搜索与扫描状态
+      if (state.wxScanned) {
+        try {
+          const scan = await api.wxScan();
+          if (scan && scan.ok) state.wxScan = scan;
+        } catch { /* ignore */ }
+      }
+    } catch (error) {
+      showToast('下载小游戏时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
+    } finally {
+      delete state.wxBusy[appid];
+      if (state.page === 'wx') renderWx();
+    }
+  }
+
+  let wxSearchTimer = null;
+  async function wxSearchFlow() {
+    const seq = ++state.wxSearchSeq;
+    state.wxSearching = true;
+    state.wxSearchError = '';
+    renderWxSearchResults();
+    try {
+      const res = await api.wxSearch(state.wxSearchQuery);
+      if (seq !== state.wxSearchSeq) return;
+      if (!res || !res.ok) {
+        state.wxSearchError = (res && res.error && res.error.message) || '搜索小游戏失败';
+      } else {
+        state.wxResults = Array.isArray(res.results) ? res.results : [];
+        state.wxSearched = true;
+      }
+    } catch (error) {
+      if (seq !== state.wxSearchSeq) return;
+      state.wxSearchError = '搜索小游戏时出错：' + (error && error.message ? error.message : '未知错误');
+    }
+    state.wxSearching = false;
+    if (state.page === 'wx') renderWxSearchResults();
+  }
+
+  function scheduleWxSearch() {
+    clearTimeout(wxSearchTimer);
+    wxSearchTimer = setTimeout(() => { wxSearchFlow(); }, 220);
+  }
+
+  function enterWx() {
+    renderWx();
+    if (!state.wxScanned && !state.wxScanning) wxScanFlow($('#wx-scan-btn'));
+    if (!state.wxSearched && !state.wxSearching) wxSearchFlow();
+  }
+
+  function handleWxAction(action, el) {
+    if (!action) return;
+    if (action === 'scan') wxScanFlow($('#wx-scan-btn'));
+    else if (action === 'add-local') wxAddFlow(el.dataset.appid, el);
+    else if (action === 'download') wxDownloadFlow(el.dataset.appid, el);
+    else if (action === 'play') playGame(el.dataset.id);
+  }
+
+  function bindWxEvents() {
+    const scanBtn = $('#wx-scan-btn');
+    if (scanBtn) scanBtn.addEventListener('click', () => wxScanFlow(scanBtn));
+    const page = $('#page-wx');
+    if (!page) return;
+    page.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-wx-action]');
+      if (!btn || btn.disabled) return;
+      handleWxAction(btn.dataset.wxAction, btn);
+    });
+    const input = $('#wx-search');
+    if (input) {
+      input.addEventListener('input', () => {
+        state.wxSearchQuery = input.value;
+        const clear = $('#wx-search-clear');
+        if (clear) clear.hidden = !state.wxSearchQuery;
+        scheduleWxSearch();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          clearTimeout(wxSearchTimer);
+          wxSearchFlow();
+        }
+      });
+    }
+    const clear = $('#wx-search-clear');
+    if (clear) {
+      clear.addEventListener('click', () => {
+        state.wxSearchQuery = '';
+        if (input) { input.value = ''; input.focus(); }
+        clear.hidden = true;
+        clearTimeout(wxSearchTimer);
+        wxSearchFlow();
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // 设置页
   // ---------------------------------------------------------------------------
 
@@ -2168,6 +2482,7 @@
       await sniffAndDownloadCurrentPage($('#btn-parse-current'));
     });
     bindSniffEvents();
+    bindWxEvents();
 
     // 全局：点击空白关闭卡片菜单、ESC 关闭弹窗
     document.addEventListener('click', (e) => {
@@ -2257,7 +2572,7 @@
       }
       applyState(res);
       syncSniffList();
-      const initial = ['home', 'local', 'online', 'settings'].includes(state.prefs.lastPage) ? state.prefs.lastPage : 'home';
+      const initial = ['home', 'local', 'online', 'wx', 'settings'].includes(state.prefs.lastPage) ? state.prefs.lastPage : 'home';
       go(initial, { skipSave: true });
     } catch (error) {
       showToast('应用启动时出错：' + (error && error.message ? error.message : '未知错误'), 'error');

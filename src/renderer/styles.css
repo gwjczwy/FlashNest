@@ -1685,3 +1685,204 @@ input, textarea { user-select: text; }
   .hero-search-row { margin-top: 16px; }
   #home-content { padding-top: 20px; gap: 13px; }
 }
+
+/* ==========================================================================
+   微信小游戏页
+   ========================================================================== */
+
+.card-kind.wx { background: rgba(28, 173, 92, 0.9); }
+
+.wx-inner { max-width: 1220px; }
+.wx-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: 18px;
+  align-items: start;
+}
+.wx-panel {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 18px 18px 16px;
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+.wx-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+}
+.wx-panel-head h3 {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  font-weight: 780;
+  color: #16291d;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.wx-panel-head p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.6;
+  max-width: 390px;
+}
+.wx-safe-tag {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: #148743;
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.wx-safe-tag .ico { width: 13px; height: 13px; }
+
+.wx-search-field { max-width: none; height: 40px; margin-bottom: 12px; background: #f4f7f4; }
+
+.wx-local-body, .wx-results {
+  min-height: 180px;
+  max-height: calc(100vh - 290px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.wx-list { display: flex; flex-direction: column; gap: 8px; }
+.wx-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: #fafcfa;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+.wx-row:hover {
+  background: #fff;
+  border-color: #d9ebdf;
+  box-shadow: 0 10px 24px -20px rgba(18, 80, 42, 0.4);
+}
+.wx-icon {
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
+  overflow: hidden;
+  display: block;
+  background: #edf5ef;
+  box-shadow: inset 0 0 0 1px rgba(20, 60, 35, 0.05);
+}
+.wx-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.wx-info { flex: 1; min-width: 0; }
+.wx-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.wx-name {
+  font-size: 14px;
+  font-weight: 720;
+  color: #16291d;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-desc {
+  margin-top: 3px;
+  font-size: 12.3px;
+  color: var(--text-2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.wx-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wx-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #eef3ef;
+  color: #64786a;
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.6;
+}
+.wx-tag.ok { background: var(--green-soft); color: #148743; }
+.wx-tag.blue { background: #e8f1fc; color: #2d6fbf; }
+
+.wx-row-actions { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
+.wx-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #28b760, #1a9d4e);
+  color: #fff;
+  font-size: 12.3px;
+  font-weight: 680;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 7px 14px -9px rgba(26, 157, 78, 0.6);
+  transition: filter 0.15s, transform 0.15s, background 0.15s, color 0.15s;
+}
+.wx-action-btn .ico { width: 13px; height: 13px; }
+.wx-action-btn:hover:not(:disabled) { filter: brightness(1.04); transform: translateY(-1px); }
+.wx-action-btn:disabled { opacity: 0.6; cursor: default; transform: none; box-shadow: none; }
+.wx-action-btn.ghost {
+  background: #fff;
+  color: #1f8f4c;
+  border: 1px solid #cde6d5;
+  box-shadow: none;
+}
+.wx-action-btn.ghost:hover:not(:disabled) { background: #f3fbf6; }
+.wx-action-btn.ghost:disabled { color: #8b9d90; border-color: #e1e9e3; opacity: 0.85; }
+.wx-action-btn .spinner { width: 13px; height: 13px; border-width: 2px; border-color: rgba(255, 255, 255, 0.35); border-top-color: #fff; }
+
+.wx-loading, .wx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 34px 18px;
+  text-align: center;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.wx-loading { flex-direction: row; }
+.wx-empty .ico { color: #9db2a4; }
+.wx-empty h4 { margin: 2px 0 0; font-size: 14.5px; font-weight: 740; color: #263b2e; }
+.wx-empty p { margin: 0 0 4px; max-width: 340px; font-size: 12.3px; color: var(--text-2); }
+.wx-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  background: #f3f8f4;
+  color: #5d7465;
+  font-size: 11.5px;
+}
+.wx-note .spinner.sm { width: 12px; height: 12px; border-width: 2px; }
+
+@media (max-width: 1120px) {
+  .wx-layout { grid-template-columns: 1fr; }
+  .wx-local-body, .wx-results { max-height: none; }
+}

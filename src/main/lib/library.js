@@ -454,7 +454,7 @@ class LibraryService {
     if (isNoiseSwfUrl(meta.swfUrl)) throw new AppError('NO_SWF', '这个 SWF 是页面辅助文件，不是游戏本体');
     // 下载前先按嗅探到的游戏地址查重：本地已有就不再下载
     const saved = this.store.games.find((g) => {
-      if (g.kind === 'h5' || isNoiseSavedGame(g)) return false;
+      if (g.kind === 'h5' || g.kind === 'wxgame' || isNoiseSavedGame(g)) return false;
       const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
       return urls.includes(meta.swfUrl);
     });
@@ -472,6 +472,7 @@ class LibraryService {
     const removed = [];
     const seen = new Set();
     for (const g of [...this.store.games]) {
+      if (g.kind === 'wxgame') continue;
       if (g.source && g.source.site === 'local') continue;
       const urls = [g.swfUrl, g.source && g.source.swfUrl, g.source && g.source.finalSwfUrl];
       if (urls.some((u) => u && isNoiseSwfUrl(u))) {
