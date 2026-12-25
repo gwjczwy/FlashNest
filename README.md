@@ -41,7 +41,7 @@ FlashNest 是一个独立运行的桌面小游戏盒：左侧是「首页 / 本�
   - **两侧可收起（缩进式）**：左侧主导航可收起成只留图标的窄栏；右侧「嗅探结果」默认收起成一条竖排窄栏（带数量角标，有新结果会闪动提示），点一下才展开，把空间尽量留给网页。
   - **进入单机游戏页自动保存（不自动弹窗）**：在在线页点进 4399 `/flash/<id>[_N].htm`、7k7k `/swf/<id>.htm` 这类单机游戏页时，应用会自动解析并把游戏本体（Flash 或 H5 / HTML5 都支持）保存到本地，但**不会自动打开独立游戏窗口**，避免还没准备玩就被弹窗、加载卡住；想玩时到「本地游戏」点「开始游戏」即可（逐款游戏用的是内置兼容内核直开）。右上角按钮「嗅探并下载当前页游戏」也可以随时手动嗅探当前页并下载到本地。实测 4399 17826《邪恶夜晚4》自动保存正常；《火柴人试炼地13》识别为 H5（Vex 10）并完整保存；4399 壳 SWF（如 93398《大鱼吃小鱼双人版》）会自动拆壳；确实是 3D（Stage3D）的游戏（如 4399 188739《急速变色龙》）内置内核带不动，播放页会直接提示改用本机 Flash 播放器 / Flash 浏览器；依赖已停用外部组件（如 Miniclip gatekeeper 在线验证组件）的老游戏（如 4399 21674《二战前线2无敌版》）会自动进入「外链组件离线兼容模式」，不用逐个改游戏：播放页用组件原站域名承载本地文件（虚拟域名/流量欺骗），让老的域名与门控校验通过；外部组件请求由内置兼容垫片 / 本地缓存 / 在线或互联网档案馆回源兜底，实际能正常进入并游玩。
   - **长期保存登录状态**：在线页的 4399 / 7k7k 登录 Cookie 保存在持久化的 `persist:online` 会话里，另外还会备份到本机数据目录的 `login-state.json`（权限 600，仅本机、不同步到任何地方）：Cookie 一变化就备份，应用启动时在网页打开前自动回填，并把过期时间至少延长到一年，退出前落盘；即使浏览器 Cookie 数据库丢失/升级/异常退出，重启后仍能恢复登录。保存到本地后的播放窗口与 H5 播放会话也会同步在线页的登录 Cookie，需要登录的 H5 游戏不会提示未登录。
-- **微信小游戏（本机缓存 + 微信官方实时搜索）**：侧栏「微信小游戏」页最上方是「搜索微信游戏」搜索框（不搜索时默认不显示结果），下方是「本地游戏 / 小游戏缓存」两个可切换标签页：「本地游戏」列出已保存到本地库的微信小游戏，可直接打开；「小游戏缓存」可一键扫描（或自动读取上次扫描缓存，不重复扫描）本机微信缓存里的小游戏包（微信 4.x 的 `radium/users/<hash>/applet`、旧版 `radium/Applet`、`.wxapplet`、Windows `xwechat` 等），识别主包 / 分包 / 引擎插件 / 图标 / 微信运行缓存（`gamecaches`），并用微信免认证的资料接口补全真实游戏名与图标，点「添加到本地」即可解包进本地库离线运行。搜索直接调用微信游戏中心（与「搜一搜 → 小游戏」同源）的官方搜索接口，返回游戏名、图标、简介、分类标签，结果可下载保存到本地；搜索请求直接复用本机微信客户端自己的会话参数（只读本机缓存、不输入账号密码、不后台轮询、严格限频，不做匿名探测），结果点「下载」走微信官方 URL Scheme 让微信下载一次代码包，或直接通过游戏中心启动协议 + 本机微信缓存接口拉取。运行时内置微信 API 垫片（含 `WXWebAssembly`、引擎插件 `requirePlugin` / `pluginEnv`、离线优先的 `wx.request` 缓存读取），广告相关接口全部空实现，激励视频类广告自动以「已完整观看」回调，看广告才能领的奖励直接跳过广告发放；广告域名请求在主进程网络层也会被拦截；并内置离线假后端（本地 `/wxmock` 模拟原游戏的登录与配置接口）、brotli 压缩资源读取和 `wx.cloud` 离线云存档模拟，每款小游戏的本地存储与虚拟文件存档使用独立持久化会话分区保存，重启后进度还在。
+- **微信小游戏（本机缓存 + 微信官方实时搜索）**：侧栏「微信小游戏」页最上方是「搜索微信游戏」搜索框（不搜索时默认不显示结果），下方是「本地游戏 / 小游戏缓存」两个可切换标签页：「本地游戏」列出已保存到本地库的微信小游戏，可直接打开；「小游戏缓存」可一键扫描（或自动读取上次扫描缓存，不重复扫描）本机微信缓存里的小游戏包（微信 4.x 的 `radium/users/<hash>/applet`、旧版 `radium/Applet`、`.wxapplet`、Windows `xwechat` 等），识别主包 / 分包 / 引擎插件 / 图标 / 微信运行缓存（`gamecaches`），并用微信免认证的资料接口补全真实游戏名与图标，点「添加到本地」即可解包进本地库离线运行。搜索直接调用微信游戏中心（与「搜一搜 → 小游戏」同源）的官方搜索接口，返回游戏名、图标、简介、分类标签，**输入关键词后按回车才发起搜索**（输入时不自动请求、不卡顿），结果可下载保存到本地；搜索请求直接复用本机微信客户端自己的会话参数（只读本机缓存、不输入账号密码、不后台轮询、严格限频，不做匿名探测），结果点「下载」：Windows 走游戏中心启动协议让微信下载一次代码包；macOS 版微信不支持被外部直接拉起小游戏，会打开微信并引导在微信里搜索打开一次该游戏，随后自动检测本机缓存导入本地库。运行时内置微信 API 垫片（含 `WXWebAssembly`、引擎插件 `requirePlugin` / `pluginEnv`、离线优先的 `wx.request` 缓存读取），广告相关接口全部空实现，激励视频类广告自动以「已完整观看」回调，看广告才能领的奖励直接跳过广告发放；广告域名请求在主进程网络层也会被拦截；并内置离线假后端（本地 `/wxmock` 模拟原游戏的登录与配置接口）、brotli 压缩资源读取和 `wx.cloud` 离线云存档模拟，每款小游戏的本地存储与虚拟文件存档使用独立持久化会话分区保存，重启后进度还在。
 - **独立游戏窗口 + 右侧操作指南伸缩框**：保存游戏时会把 4399 / 7k7k 游戏页上的「操作指南 / 操作说明 / 如何开始 / 游戏目标」一起抽出来存进本地 `meta.json`（按键提示如 `鼠标左键`、`W A S D`、`P1`、`方向键` 会显示成键帽）。点「开始游戏」默认直接用内置兼容内核在独立窗口里打开，画面角落不再有任何浮层/全屏按钮遮挡；窗口边缘有一条小巧的竖排「操作指南」把手，可以上下拖动、松手自动吸附到最近的左/右边缘并记住位置，点开从那一侧滑出窄面板，再点 ✕ 或按 `Esc` 收起；说明随游戏窗口一起关闭，不会留下独立的指南窗口。旧版本保存的游戏首次播放时会自动联网补抓一次说明并缓存；也可以从本地游戏卡片 `···` 菜单 →「操作指南」单独打开独立说明小窗。
 - **内置离线兼容内核**：随应用附带 [Ruffle](https://ruffle.rs/) 0.8.0（WASM，全部文件在 `src/vendor/ruffle/`），没有安装 Flash 的电脑也能直接试玩；兼容性要求高的游戏可改用本机 Flash 独立播放器或支持 Flash 的浏览器（Flash 浏览器以 `--app=` 应用窗口模式打开本地播放页）。
 - **完全独立运行**：应用加载的是本地静态页面与本地依赖，不依赖任何在线服务，也不会在启动时联网拉取框架或资源；启动后只有你主动解析 / 打开在线页面时才会联网。
@@ -183,8 +183,8 @@ Flash 已停止分发，现代浏览器也不再自带 Flash 插件，所以「�
 「微信小游戏」页最上方是「搜索微信游戏」搜索框（不搜索时默认不显示结果），下方是「本地游戏 / 小游戏缓存」两个可切换标签页：
 
 - **本机微信缓存**：点「一键扫描本地微信小游戏」后，会扫描 `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/*/applet`（微信 4.x macOS 实测目录）、`radium/Applet`（macOS 旧版）、`~/.wxapplet`（3.x）、`%APPDATA%/Tencent/xwechat/radium/users/*/applet` 等常见位置，查找 `packages/<appid>/<版本>/*.wxapkg`，只保留主包（`__WITHOUT_MULTI_PLUGINCODE__.wxapkg` / `__APP__.wxapkg`）含 `game.js` 的小游戏并跳过普通小程序；游戏名与图标通过免认证的 `gamecenterpcwap/getpcappinfo` 接口补全并缓存 7 天。每项显示图标、版本、引擎（Cocos / Laya / Egret / 原生）、占用大小与缓存说明，点「添加到本地」后把主包与全部分包解包到 `games/wx_<appid>/wx/`，同时带上引擎插件与微信已缓存的运行数据（`wxdata/usr/gamecaches` / `__GAME_FILE_CACHE` 等），之后在本地游戏库直接离线启动。对 PC 端加密包（`V1MMWX` 开头）会按 appid 解密（含 PKCS7 填充处理），包内路径会做越界过滤。
-- **搜索微信小游戏**：直接调用微信游戏中心 H5 使用的官方接口 `POST /cgi-bin/gamecenterpcwap/getpcverticalsearch`（`search_type=2` 小游戏，参数 `search_key / parent_id / search_ctx / limit / search_type`），返回结构与微信一致：`block_list[].wxag_list.game_list[]` 里的 `app_info.base`（`appid / appname / icon_url / game_type_main_name / game_type_sub_name`）和 `app_info.detail`（`brief_intro` 简介），列表样式为左侧圆角图标、右侧游戏名（关键词高亮）、简介、分类标签，右端视状态显示「打开 / 添加到本地 / 下载」。实测匿名请求该搜索接口会返回 `{"errcode":40001,"errmsg":"invalid credential"}`，所以程序不再做匿名探测，**直接带本机微信客户端自己的会话参数请求**（只从本机微信 webview 缓存读取，不输入账号密码、不上传凭据），并严格限频（最短间隔 1.8 秒、每分钟最多 10 次、无后台轮询）。若本机没有可用会话会明确提示先在电脑微信里打开任意小游戏。
-- **下载与保存**：搜索结果点「下载」会通过微信官方游戏中心启动协议 `WechatGameCenter://launch?appid=<appid>` 触发本机微信拉取代码包（只由用户点击触发一次，不自动重试；也兼容 `weixin://dl/business/?appid=<appid>`），再从本机微信缓存解包保存进本地库并带出运行缓存，不再弹出微信“当前页面无法访问”的空白页。若超时或找不到安装包会给出明确原因。
+- **搜索微信小游戏**：输入关键词后**按回车（Enter）才会发起搜索**，输入过程中只显示「按回车搜索」提示、不自动发请求（中文输入法选词时的回车也不会误触发），避免边输边搜被限频、排队卡顿。搜索直接调用微信游戏中心 H5 使用的官方接口 `POST /cgi-bin/gamecenterpcwap/getpcverticalsearch`（`search_type=2` 小游戏，参数 `search_key / parent_id / search_ctx / limit / search_type`），返回结构与微信一致：`block_list[].wxag_list.game_list[]` 里的 `app_info.base`（`appid / appname / icon_url / game_type_main_name / game_type_sub_name`）和 `app_info.detail`（`brief_intro` 简介），列表样式为左侧圆角图标、右侧游戏名（关键词高亮）、简介、分类标签，右端视状态显示「打开 / 添加到本地 / 下载」。实测匿名请求该搜索接口会返回 `{"errcode":40001,"errmsg":"invalid credential"}`，所以程序不再做匿名探测，**直接带本机微信客户端自己的会话参数请求**（只从本机微信 webview 缓存读取，不输入账号密码、不上传凭据），并严格限频（最短间隔 1.8 秒、每分钟最多 10 次、无后台轮询）。若本机没有可用会话会明确提示先在电脑微信里打开任意小游戏。
+- **下载与保存**：搜索结果点「下载」后，Windows 版通过微信官方游戏中心启动协议 `WechatGameCenter://launch?appid=<appid>` 触发本机微信拉取代码包（只由用户点击触发一次，不自动重试；也兼容 `weixin://dl/business/?appid=<appid>`），再从本机微信缓存解包保存进本地库并带出运行缓存。**macOS 版微信没有注册 `WechatGameCenter` 协议**（那是 Windows 微信游戏中心的协议），无法从外部直接拉起小游戏，所以 Mac 上点「下载」会改为把微信切到前台并弹出引导窗口，请在微信里搜索并打开一次该小游戏（或从最近使用 / 小程序面板点开），微信下载好代码包后应用会在 2 分钟内自动检测本机缓存、解包导入本地库，无需再点任何按钮；找不到微信或等待超时会给出明确指引。若超时或找不到安装包也会给出明确原因。
 - **运行与去广告**：播放窗加载本地 `wxgame` 运行时（`src/vendor/wxgame/shim.js` + `runtime.js`），兼容 `define / require / requirePlugin / wx.loadSubpackage` 分包加载与 `wxfile://usr` 虚拟文件系统（优先读取导入的微信 `gamecaches` 缓存，避免依赖已失效的远程资源）。对 Unity 类小游戏额外提供 `WXWebAssembly`、`pluginEnv` 注入、引擎插件 `requirePlugin` 按需加载、`Content-Encoding: br` 自动解压（`.wasm.br` / 数据包）以及 `/wxgame-usr-sizes` 真实文件大小表，保证 Unity 小游戏保存到本地后也能正常出画面。广告相关接口全部空实现：`createRewardedVideoAd` / `createIncentiveVideoAd` / `createVideoAd` 的 `show()` 会立即以 `isEnded: true` 回调 `onClose`，也就是「看广告领奖励」的奖励直接发放、不播放广告；Banner / 插屏 / 格子 / 自定义广告都是空实现，主进程还会在网络层拦截常见微信广告域名。调试可设 `FLASHNEST_WX_DEBUG=1` 查看页面控制台日志。
 - **离线运行时增强（解决黑屏、缩短加载、保留存档）**：
   - **brotli 压缩资源**：微信小游戏包内大量 `.json / .atlas / .lmat / .bin` 等资源是以 brotli 压缩存放的（首字节 `0x1b`），引擎通过 `wx.getFileSystemManager().readCompressedFile` 读取解压后的内容。运行时已实现 `readCompressedFile` / `readCompressedFileSync`，映射到本地 `/wxgame-br` 路由同步解压返回（带内存缓存），修复 Laya 等引擎报 `old package format` 后一直黑屏的问题。
@@ -193,7 +193,7 @@ Flash 已停止分发，现代浏览器也不再自带 Flash 插件，所以「�
   - **独立持久化存档**：每款小游戏使用各自的会话分区 `persist:wxplay-<游戏 id>`（数据目录 `Partitions/` 下），`localStorage` 与 `wxfile://usr` 虚拟文件系统中的存档跨启动保留；超过 1 MB 的文件、插件临时目录（`__PLUGIN_TMP__`）与 WebGL 缓存 bundle 不写入持久化，避免占满存储配额或拖慢启动。
   - **Unity WebAudio 桥接**：Unity 官方转换插件会把 `window.AudioContext` 换成桥接 `wx.createWebAudioContext()` 的包装函数；此前垫片里的 `createWebAudioContext` 又去 `new window.AudioContext()`，造成无限递归，引擎判定「不支持 WebAudio」并让音频初始化报错（`Loading FSB failed`）。现在垫片在游戏脚本执行前保存原生 `AudioContext` 构造器供 `wx.createWebAudioContext()` 使用，Unity 游戏音频正常初始化。
   - **启动加载遮罩**：小游戏壳页会先显示带游戏名与转圈的加载页，游戏真正画出非黑画面后自动淡出。实现方式是包装 `requestAnimationFrame`，在每帧引擎渲染结束后采样主画布（Canvas2D 用 `getImageData`，WebGL 用 `readPixels`），45 秒兜底或用户点击/按键时也会收起，加载较慢的 Unity 游戏不再一直黑屏。
-  - **键盘映射（方向键 / WASD）**：运行时把方向键与 WASD 映射成「在屏幕中心按住并朝 8 个方向拖动」的虚拟摇杆（合成 `wx.onTouchStart / onTouchMove / onTouchEnd` 触摸事件），用于移动游戏人物；同时两个方向键可组合成斜向，松开全部方向键即抬手。游戏自身监听的键盘事件照常透传，也保留鼠标拖动为触摸。
+  - **键盘映射（方向键 / WASD）**：运行时把方向键与 WASD 映射成「在屏幕中心按住并朝 8 个方向持续拖动」的虚拟摇杆，用于移动游戏人物；两个方向键可组合成斜向，松开全部方向键即抬手。注入的是**真实触摸事件**：微信小游戏播放窗口加载了预加载脚本 `src/main/wxplay-preload.js`，摇杆把 `start / move / end` 发给主进程，主进程通过 `src/main/lib/wxtouch.js` 走 Chromium DevTools 协议的 `Input.dispatchTouchEvent` 向该窗口注入原生触摸（`isTrusted=true`，与手指触摸走同一条浏览器输入管线，兼容 Unity / Cocos / Laya 等所有引擎），按住期间每 60ms 持续发送 `touchmove`（在 1R 与 0.82R 之间小幅抖动、方向不变）保持「正在拖动」状态。页面脚本自己合成的触摸（只走 `wx.onTouch*`）在部分 Unity 小游戏（如《我的办公室生活》）里只会转个向、走两步就停，因此仅在预加载/调试通道不可用时作为兜底。游戏自身监听的键盘事件照常透传，也保留鼠标拖动为触摸。
   - **加载速度说明**：Unity 类小游戏首次启动的几秒到十几秒停顿主要来自引擎首次编译 WebGL 着色器（`glGetProgramiv / glGetShaderiv`），属于 Unity WebGL 的固有开销，与网络请求无关；网络等待已由假后端即时响应，同一关卡第二次进入不会再重复编译那么久。
 
 ## 数据目录
@@ -245,7 +245,9 @@ FlashNest/
 │   ├── main/                      # 主进程
 │   │   ├── main.js                # 生命周期、IPC、数据目录、在线页 webview 扫描
 │   │   ├── preload.js             # contextBridge 暴露 window.flashnest
+│   │   ├── wxplay-preload.js      # 微信小游戏播放窗口预加载：暴露键盘摇杆的真实触摸注入桥
 │   │   └── lib/
+│   │       ├── wxtouch.js         # 键盘虚拟摇杆 → 主进程向小游戏窗口注入真实触摸（DevTools Input.dispatchTouchEvent）
 │   │       ├── swf.js             # SWF 文件头 / 解压 / 尺寸 / 加载器引用提取
 │   │       ├── http.js            # 基于 Chromium 会话的 fetch、页面渲染兜底
 │   │       ├── parse/             # 解析服务：index / html（含操作指南抽取）/ resolver / adapters(site4399, site7k7k, generic)
@@ -277,7 +279,7 @@ FlashNest/
 │   ├── make-icons.js              # 生成 png / ico / icns 图标
 │   ├── capture-screenshots.js     # 启动真实应用自动截取 README 截图
 │   └── e2e.js                     # 端到端冒烟测试（真实解析 4399 + 7k7k）
-├── tests/                         # node:test 单元测试（swf / html / store / h5 / guide / login / sniffer / swf-unwrap）
+├── tests/                         # node:test 单元测试（swf / html / store / h5 / guide / login / sniffer / swf-unwrap / wxgame / wxsearch / wxtouch）
 ├── docs/screenshots/              # README 截图
 ├── .github/workflows/build.yml    # 三平台测试与打包工作流
 ├── LICENSE
@@ -355,7 +357,7 @@ A：可以。设置环境变量 `FLASHNEST_DATA_DIR` 指向任意目录；Window
 A：每款小游戏使用独立的持久化会话分区 `Partitions/wxplay-<游戏 id>/`，`localStorage` 与虚拟文件系统里的存档跨启动保留，退出重开进度还在；超过 1 MB 的临时文件、插件临时目录与 WebGL 缓存 bundle 不写入持久化，避免占满配额或拖慢启动。
 
 **Q：可以用键盘控制微信小游戏里的人物吗？**
-A：可以。方向键（↑↓←→）或 W/A/S/D 会模拟在屏幕中心按住并朝对应方向（含四个斜向，共 8 方向）拖动，相当于虚拟摇杆；同时按两个方向键可斜着走，全部松开即停止。游戏本身支持的键盘操作以及鼠标拖动不受影响。
+A：可以。方向键（↑↓←→）或 W/A/S/D 会模拟在屏幕中心按住并朝对应方向（含四个斜向，共 8 方向）持续拖动，相当于虚拟摇杆，按住就会一直走、全部松开即停止；方向与屏幕上的上下左右一致。底层注入的是浏览器原生触摸事件（与真实手指触摸一致），Unity 小游戏也能正常持续移动；如果窗口调试通道不可用会自动退回页面内合成触摸。游戏本身支持的键盘操作以及鼠标拖动不受影响。
 
 **Q：为什么有些微信小游戏（Unity 引擎）首次加载要等几秒到十几秒？**
 A：主要耗时来自 Unity WebGL 首次编译着色器（CPU 采样中多为 `glGetProgramiv / glGetShaderiv`），属于引擎固有开销，与网络无关；网络等待已由本地离线假后端即时响应，同一关卡再次进入会明显加快。

@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs');
+const { execFile } = require('node:child_process');
 const {
   app, BrowserWindow, ipcMain, dialog, shell, session, Menu,
 } = require('electron');
@@ -19,6 +20,7 @@ const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
 const wxgame = require('./lib/wxgame');
 const wxsearch = require('./lib/wxsearch');
+const { registerWxTouchIpc } = require('./lib/wxtouch');
 
 const APP_NAME = 'FlashNest';
 app.setName(APP_NAME);
@@ -396,6 +398,18 @@ function registerIpc() {
   // ---- 微信小游戏：本机扫描 / 添加 / 微信官方接口搜索 / 微信客户端下载 ----
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  /** macOS：把微信切到前台（若未运行则启动）。找不到微信时返回 false。 */
+  function activateMacWeChat() {
+    const tryOpen = (args) => new Promise((resolve) => {
+      try {
+        execFile('open', args, { timeout: 8000 }, (error) => resolve(!error));
+      } catch {
+        resolve(false);
+      }
+    });
+    return tryOpen(['-b', 'com.tencent.xinWeChat']).then((ok) => (ok ? true : tryOpen(['-a', 'WeChat'])));
+  }
+
   function wxStatusFor(appid, ctx) {
     const id = wxgame.wxIdFor(appid);
     const installed = (ctx.games || []).find((g) => g && g.kind === 'wxgame' && (g.id === id || g.appid === appid));
@@ -483,7 +497,26 @@ function registerIpc() {
     const cached = wxgame.loadScanCache(store.dataDir);
     let item = cached && Array.isArray(cached.games) ? cached.games.find((g) => g.appid === id) : null;
     if (!item) item = scanOnce().games.find((g) => g.appid === id) || null;
-    if (!item) {
+    if (!item && process.platform === 'darwin') {
+      // macOS 版微信没有注册 WechatGameCenter 协议（那是 Windows 微信游戏中心的启动协议），
+      // 无法从外部直接拉起小游戏；改为把微信切到前台，由用户在微信里打开一次这个游戏，
+      // 微信会把代码包下载到本机缓存，这里轮询检测到后自动导入。
+      const activated = await activateMacWeChat();
+      const deadline = Date.now() + 120000;
+      while (Date.now() < deadline) {
+        await sleep(1500);
+        item = scanOnce().games.find((g) => g.appid === id) || null;
+        if (item) break;
+      }
+      if (!item) {
+        throw new AppError(
+          activated ? 'WX_DOWNLOAD_TIMEOUT' : 'WX_LAUNCH_FAILED',
+          activated
+            ? '没有等到微信下载完成：请在微信里搜索并打开一次这个游戏（确保微信已登录），打开后本应用会自动导入'
+            : '没有找到 Mac 版微信：请先安装并登录微信，或在微信里打开一次这个游戏后再回来扫描',
+        );
+      }
+    } else if (!item) {
       // 用 PC 微信游戏中心自己的协议让本机微信打开一次该小游戏（官方 H5 点「开始游戏」同款），
       // 微信客户端会自行下载代码包到 radium 缓存；只由用户点击触发一次，不自动重试。
       let orient = orientation === 1 || orientation === '1' ? 1 : orientation === 0 || orientation === '0' ? 0 : -1;
@@ -687,6 +720,7 @@ if (!gotLock) {
     });
 
     registerIpc();
+    registerWxTouchIpc();
     createMainWindow();
 
     app.on('activate', () => {

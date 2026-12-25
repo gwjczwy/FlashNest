@@ -53,6 +53,7 @@
     wxSearchQuery: '',
     wxSearching: false,
     wxSearched: false,
+    wxSearchedQuery: '',
     wxResults: [],
     wxSearchError: '',
     wxSearchSource: '',
@@ -2075,9 +2076,12 @@
       if (t && !tags.some((x) => x.includes('>' + escapeHtml(t) + '<'))) tags.push(`<span class="wx-tag cat">${escapeHtml(t)}</span>`);
     }
     const iconUrl = item.icon || (item.status === 'local' && (state.wxScan && state.wxScan.games.find((g) => g.appid === item.appid) || {}).icon) || '';
+    const isMac = (state.appInfo && state.appInfo.platform) === 'darwin';
     const desc = item.desc || (item.status === 'local'
       ? '本机微信已缓存这个小游戏，可直接添加到本地库离线运行。'
-      : '微信小游戏，点「下载」后会由本机微信拉取代码包并保存到本地库。');
+      : (isMac
+        ? '微信小游戏。点「下载」后会打开微信，请在微信里搜索并打开一次这个游戏，代码包会自动导入本地库里。'
+        : '微信小游戏，点「下载」后会由本机微信拉取代码包并保存到本地库。'));
     const meta = [item.appid, item.pkgNote || ''].filter(Boolean).join(' · ');
     return `<article class="wx-row wx-result-row">
       ${wxIconHtml(iconUrl, item.name)}
@@ -2105,12 +2109,17 @@
       host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在微信服务器上搜索「${escapeHtml(q)}」…</span></div>`;
       return;
     }
-    if (state.wxSearchError) {
+    if (state.wxSearching) {
+      // 已有旧结果时继续展示列表，顶部显示更新中（见下）
+    } else if (state.wxSearchedQuery !== q) {
+      // 输入了新的关键词还没按回车：不自动发请求，提示按回车
+      host.innerHTML = `<div class="wx-empty">${icon('search', 28)}<h4>按回车搜索「${escapeHtml(q)}」</h4><p>输入完成后按回车键，才会向微信搜索这个小游戏；输入过程中不会自动发起请求。</p></div>`;
+      return;
+    } else if (state.wxSearchError) {
       host.innerHTML = `<div class="wx-empty">${icon('alert', 26)}<h4>搜索失败</h4><p>${escapeHtml(state.wxSearchError)}</p></div>`;
       return;
-    }
-    if (!state.wxSearched && !state.wxResults.length) {
-      host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在准备搜索…</span></div>`;
+    } else if (!state.wxSearched && !state.wxResults.length) {
+      host.innerHTML = `<div class="wx-loading"><span class="spinner"></span><span>正在搜索「${escapeHtml(q)}」…</span></div>`;
       return;
     }
     if (!state.wxResults.length) {
@@ -2202,16 +2211,40 @@
     }
   }
 
+  function closeWxWaitModal() {
+    const root = $('#modal-root');
+    if (root && root.querySelector('.wx-wait-modal')) closeModal();
+  }
+
+  function openWxMacWaitModal(name) {
+    const title = name || '这个小游戏';
+    openModal(`
+      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
+      <div class="modal-body">
+        <span class="modal-kicker amber">${icon('wechat', 12)} 从微信导入</span>
+        <h2 class="modal-title">请在微信里打开「${escapeHtml(title)}」</h2>
+        <p class="modal-desc">已为你打开微信。Mac 版微信不支持被其他应用直接拉起小游戏，请在微信里搜索「${escapeHtml(title)}」并打开一次（或从最近使用 / 小程序面板点开）。微信拉取完代码包后，本应用会自动把它导入本地库，无需再点任何按钮。</p>
+        <div class="parse-note">${icon('info', 14)}<span>正在等待微信下载完成…（最长等待 2 分钟，可以先把本窗口收起；导入成功后游戏会出现在本地游戏里）</span></div>
+        <div class="modal-actions">
+          <button class="btn btn-primary" data-close type="button">收起</button>
+        </div>
+      </div>`, 'wx-wait-modal');
+  }
+
   async function wxDownloadFlow(appid, button) {
     if (!appid || state.wxBusy[appid]) return;
+    const item = (state.wxResults || []).find((x) => x.appid === appid)
+      || ((state.wxScan && state.wxScan.games) || []).find((g) => g.appid === appid);
+    const name = item && item.name ? item.name : '这个小游戏';
+    const isMac = (state.appInfo && state.appInfo.platform) === 'darwin';
     state.wxBusy[appid] = true;
-    showToast('正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
+    if (isMac) openWxMacWaitModal(name);
+    else showToast('正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
     renderWx();
     try {
-      const item = (state.wxResults || []).find((x) => x.appid === appid)
-        || ((state.wxScan && state.wxScan.games) || []).find((g) => g.appid === appid);
       const orientation = item && item.orientation === 'portrait' ? 1 : item && item.orientation === 'landscape' ? 0 : undefined;
       const res = await api.wxDownload(appid, orientation);
+      closeWxWaitModal();
       if (!res || !res.ok) {
         showToast((res && res.error && res.error.message) || '下载小游戏失败', 'error');
         return;
@@ -2226,21 +2259,24 @@
         } catch { /* ignore */ }
       }
     } catch (error) {
+      closeWxWaitModal();
       showToast('下载小游戏时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
     } finally {
+      closeWxWaitModal();
       delete state.wxBusy[appid];
       if (state.page === 'wx') renderWx();
     }
   }
 
-  let wxSearchTimer = null;
   async function wxSearchFlow() {
     const seq = ++state.wxSearchSeq;
+    const query = state.wxSearchQuery.trim();
     state.wxSearchError = '';
-    if (!state.wxSearchQuery.trim()) {
+    if (!query) {
       // 没有输入关键词：清空结果，不发起搜索
       state.wxSearching = false;
       state.wxSearched = false;
+      state.wxSearchedQuery = '';
       state.wxResults = [];
       state.wxSearchSource = '';
       if (state.page === 'wx') renderWxSearchResults();
@@ -2249,13 +2285,14 @@
     state.wxSearching = true;
     renderWxSearchResults();
     try {
-      const res = await api.wxSearch(state.wxSearchQuery);
+      const res = await api.wxSearch(query);
       if (seq !== state.wxSearchSeq) return;
       if (!res || !res.ok) {
         state.wxSearchError = (res && res.error && res.error.message) || '搜索小游戏失败';
       } else {
         state.wxResults = Array.isArray(res.results) ? res.results : [];
         state.wxSearched = true;
+        state.wxSearchedQuery = query;
         state.wxSearchSource = res.source || '';
         state.wxSearchAnonymous = false;
         state.wxSearchNotice = res.source === 'fallback'
@@ -2268,11 +2305,6 @@
     }
     state.wxSearching = false;
     if (state.page === 'wx') renderWxSearchResults();
-  }
-
-  function scheduleWxSearch() {
-    clearTimeout(wxSearchTimer);
-    wxSearchTimer = setTimeout(() => { wxSearchFlow(); }, 220);
   }
 
   async function wxLoadCachedScan() {
@@ -2333,12 +2365,15 @@
         state.wxSearchQuery = input.value;
         const clear = $('#wx-search-clear');
         if (clear) clear.hidden = !state.wxSearchQuery;
-        scheduleWxSearch();
+        // 输入时只更新时间提示，不自动搜索；按回车后才发请求（避免频繁请求卡顿与限频）
+        const q = state.wxSearchQuery.trim();
+        if (q && q !== state.wxSearchedQuery && state.page === 'wx') renderWxSearchResults();
       });
       input.addEventListener('keydown', (e) => {
+        // 中文输入法选词时的回车不算提交搜索
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          clearTimeout(wxSearchTimer);
           wxSearchFlow();
         }
       });
@@ -2349,7 +2384,6 @@
         state.wxSearchQuery = '';
         if (input) { input.value = ''; input.focus(); }
         clear.hidden = true;
-        clearTimeout(wxSearchTimer);
         wxSearchFlow();
       });
     }

@@ -766,6 +766,8 @@ class LauncherService {
       autoHideMenuBar: true,
       webPreferences: {
         session: sess,
+        // 键盘虚拟摇杆：页面通过该预加载脚本把摇杆指令发给主进程，由主进程注入真实触摸事件
+        preload: path.join(__dirname, '..', 'wxplay-preload.js'),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
