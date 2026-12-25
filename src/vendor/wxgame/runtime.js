@@ -187,9 +187,26 @@
     return {
       instanceId: 'flashnest-' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36),
       customEnv: ce,
-      // 插件里的上报 / 联网请求：离线运行时直接按成功空结果返回，不阻塞启动
+      // 插件里的上报 / 联网请求：离线运行时直接按成功空结果回调（协议是回调式：req.success({ rawData })）。
+      // 注意必须真正回调 success，否则插件拉 patch/特性开关会一直等到 10 秒超时才继续启动。
       gameTransfer(req) {
-        return Promise.resolve({ req_path: (req && req.req_path) || '', rsp_list: [], data: {} });
+        const p = String((req && req.req_path) || '');
+        let payload = { errcode: 0, errmsg: 'ok' };
+        if (p === 'unity.queryfeatureflags') {
+          payload = { errcode: 0, errmsg: 'ok', feature_list: [] };
+        } else if (p === 'gamewxagwasmsplit_getwasmpatch') {
+          // 没有远端 patch：插件拿到空 buffer 后立即跳过 patch 编译
+          payload = {
+            errcode: 0, errmsg: 'ok', use_patch: true, buffer: '', create_time: 0,
+            redir_mod_index_list: [], patch_func_index_list: [],
+          };
+        }
+        try {
+          if (req && typeof req.success === 'function') {
+            req.success({ req_path: p, statusCode: 200, rawData: JSON.stringify(payload) });
+          }
+        } catch (e) { logErr('gameTransfer callback failed', e && e.message ? e.message : e); }
+        return Promise.resolve({ req_path: p, rsp_list: [], data: {} });
       },
       reportKeyValue() {},
       setFileSpaceStatistics() {},
@@ -239,6 +256,40 @@
     return { default: proxy, errMsg: 'requirePlugin:ok', __stub: true };
   }
 
+  // 个别 Unity 包（如黑洞吞噬进化）没有在 GameGlobal.managerConfig / unityNamespace 里带 DATA_FILE_SIZE，
+  // 引擎插件拿不到期望大小会把合法数据包判成 "mismatch data size" 导致黑屏。
+  // 插件初始化前用本地数据包 .br 解压后的真实大小补齐（与插件读到的 rawData.byteLength 一致）。
+  let unityDataSizePatched = false;
+  function patchUnityDataSize(options) {
+    if (unityDataSizePatched) return;
+    try {
+      const gg = W.GameGlobal || W;
+      const ns = (options && options.customEnv && options.customEnv.unityNamespace) || gg.unityNamespace;
+      const mc = gg.managerConfig;
+      const md5 = (ns && ns.DATA_FILE_MD5) || (mc && mc.DATA_FILE_MD5) || '';
+      if (!md5) return;
+      const okVal = (v) => v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v));
+      if (okVal(ns && ns.DATA_FILE_SIZE) || okVal(mc && mc.DATA_FILE_SIZE)) { unityDataSizePatched = true; return; }
+      unityDataSizePatched = true;
+      const id = String(CFG.id || String(CFG.root || '').replace(/^\/wxgame\//, ''));
+      const listRaw = fetchSync('/wxgame-sizes/' + encodeURIComponent(id) + '.json');
+      const sizes = listRaw ? JSON.parse(listRaw) : {};
+      let rel = '';
+      for (const k of Object.keys(sizes || {})) {
+        if (k.indexOf('data-package/') === 0 && k.indexOf(md5) >= 0 && /\.br$/i.test(k)) { rel = k; break; }
+      }
+      if (!rel) return;
+      const metaRaw = fetchSync('/wxgame-br-meta/' + encodeURIComponent(id) + '/' + rel.split('/').map(encodeURIComponent).join('/'));
+      const meta = metaRaw ? JSON.parse(metaRaw) : null;
+      const size = meta && Number(meta.size);
+      if (!size) return;
+      const str = String(size);
+      if (ns && !okVal(ns.DATA_FILE_SIZE)) ns.DATA_FILE_SIZE = str;
+      if (mc && !okVal(mc.DATA_FILE_SIZE)) mc.DATA_FILE_SIZE = str;
+      if (CFG.debug) console.log('[wxgame] patched DATA_FILE_SIZE', md5, str);
+    } catch (e) { /* ignore */ }
+  }
+
   function requirePlugin(alias, options) {
     const name = String(alias || '').split('/')[0];
     try { if (W.__WXGAME__ && W.__WXGAME__.debug) console.log('[wxgame] requirePlugin', alias, 'plugins=', Object.keys(config.gamePlugins || {})); } catch (e) {}
@@ -247,6 +298,12 @@
     const provider = info && info.provider;
     if (!provider) return makePluginStub(name);
     if (name === 'MinigameLoading') return makePluginStub(name); // 加载过场动画直接跳过
+    // Unity 插件按 getSystemInfoSync().platform 判断是否为 PC 端（走键鼠输入 / PC 资源路径）；
+    // 其它引擎沿用 devtools，避免老适配器把虚拟 DOM 直接赋值给真实 window 只读属性时抛错。
+    if (name === 'UnityPlugin' || provider === 'wxe5a48f1ed5f544b7') {
+      try { W.__WXGAME_PC_PLUGIN__ = true; } catch (e) { /* ignore */ }
+      patchUnityDataSize(options);
+    }
     const ownKey = '__plugin__/' + provider;
     if (!ensurePluginLoaded(provider, options)) {
       logErr('plugin code missing:', provider, '(游戏会继续尝试运行)');
@@ -281,6 +338,25 @@
     };
     if (!sp) { done({ errMsg: 'loadSubpackage:fail subpackage not found: ' + name }); return task; }
     const rootPath = normalize(sp.root || '') + '/game.js';
+    // 代码分包（wasmcode1/wasmcode2）：必须同步就绪，否则 wasm-split 的 signal.wait() 返回时函数表还没填好
+    if (name === 'wasmcode1' || name === 'wasmcode2') {
+      if (!subpackageLoaded.has(name)) {
+        const code = fetchSync(ROOT + '/' + rootPath);
+        if (code !== null) {
+          try { loadScriptByText(code, rootPath); } catch (e) { logErr('eval subpackage failed', rootPath, e); }
+          subpackageLoaded.set(name, true);
+        }
+      }
+      if (subpackageLoaded.has(name)) {
+        const ok = { errMsg: 'loadSubpackage:ok' };
+        try {
+          if (typeof o.success === 'function') o.success(ok);
+          if (typeof o.complete === 'function') o.complete(ok);
+        } catch (e) { logErr(e); }
+        setTimeout(() => progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }), 0);
+        return task;
+      }
+    }
     if (subpackageLoaded.has(name)) { progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }); done(null); return task; }
     const s = nativeCreateElement('script');
     s.src = ROOT + '/' + rootPath;

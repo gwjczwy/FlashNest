@@ -15,6 +15,10 @@
   const NativeImage = W.Image;
   const NativeAudio = W.Audio;
   const NativeCreateElement = document.createElement.bind(document);
+  const NativeFetch = typeof W.fetch === 'function' ? W.fetch.bind(W) : null;
+  // 提前保存原生 Image 的 src 读写器：个别引擎（Laya 3D 等）会把全局 HTMLImageElement 换成自己的类，
+  // 运行时如果再去读全局 HTMLImageElement.prototype 就拿不到原生访问器了
+  const NativeImgSrcDesc = (function () { try { return Object.getOwnPropertyDescriptor(NativeImage.prototype, 'src'); } catch (e) { return null; } })();
   // 适配器会把 window.localStorage 换成转发到 wx.setStorageSync 的垫片，先保存原生的避免互相递归
   const NativeStorage = W.localStorage;
   const CFG = W.__WXGAME__ || {};
@@ -28,6 +32,7 @@
 
   W.GameGlobal = W;
   try { W.global = W; } catch (e) { /* ignore */ }
+  // 注意：老版 weapp-adapter 用 `"u" < typeof __devtoolssubcontext`（等价于 typeof === 'undefined'）判断，不能定义该全局
 
   // ---------------------------------------------------------------------------
   // 小工具
@@ -118,8 +123,19 @@
     const i = p.lastIndexOf('/');
     return i <= 0 ? p : p.slice(0, i);
   }
+  // 哪些文件需要写入持久化存储（localStorage 配额有限，通常几 MB）：
+  // 只存真正有价值的小文件（存档 / 配置等）；超过 1MB 的资源、插件临时文件、
+  // Unity 资源包缓存不入库，避免挤占配额导致真正的存档写不进去。
+  function shouldPersist(path, bytes) {
+    if (bytes && bytes.length > 1024 * 1024) return false;
+    if (/\/__PLUGIN_TMP__(\/|$)/i.test(path)) return false;
+    if (/\/__GAME_FILE_CACHE\/WebGL\/[^/]+\.bundle$/i.test(path)) return false;
+    if (/\/temp\//i.test(path)) return false;
+    return true;
+  }
   function loadPersisted() {
     try {
+      const stale = [];
       for (let i = 0; i < NativeStorage.length; i++) {
         const k = NativeStorage.key(i);
         if (!k || k.indexOf(FS_PREFIX) !== 0) continue;
@@ -129,17 +145,22 @@
         const obj = JSON.parse(raw);
         if (obj && obj.dir) { dirs.add(path); continue; }
         if (obj && typeof obj.data === 'string') {
+          if (!shouldPersist(path, { length: Math.floor(obj.data.length * 3 / 4) })) { stale.push(k); continue; }
           files.set(path, { data: b64ToBytes(obj.data), encoding: obj.encoding || 'binary' });
           let d = parentOf(path);
           while (d && d.length >= UDIR.length) { dirs.add(d); if (d === UDIR) break; d = parentOf(d); }
         }
       }
+      for (const k of stale) { try { NativeStorage.removeItem(k); } catch (e) {} }
     } catch (e) { /* ignore */ }
   }
   function persist(path) {
     try {
       const f = files.get(path);
-      if (f) NativeStorage.setItem(FS_PREFIX + path, JSON.stringify({ data: bytesToB64(f.data), encoding: f.encoding }));
+      if (f) {
+        if (shouldPersist(path, f.data)) NativeStorage.setItem(FS_PREFIX + path, JSON.stringify({ data: bytesToB64(f.data), encoding: f.encoding }));
+        else NativeStorage.removeItem(FS_PREFIX + path);
+      }
       else if (dirs.has(path)) NativeStorage.setItem(FS_PREFIX + path, JSON.stringify({ dir: true }));
       else NativeStorage.removeItem(FS_PREFIX + path);
     } catch (e) { /* 存储满了也不影响本次运行 */ }
@@ -212,6 +233,67 @@
     const rel = pkgRelFor(p);
     if (!rel) return false;
     return pkgIndex().has(rel);
+  }
+  function gameId() {
+    return CFG.id || String(CFG.root || '').replace(/^\/wxgame\//, '');
+  }
+  // 包内文件真实大小（引擎插件会调用 getFileSize / stat 校验分包文件）
+  let pkgSizeMap = null;
+  function pkgSizes() {
+    if (pkgSizeMap) return pkgSizeMap;
+    pkgSizeMap = {};
+    try {
+      const xhr = new NativeXHR();
+      xhr.open('GET', '/wxgame-sizes/' + encodeURIComponent(gameId()) + '.json', false);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const obj = JSON.parse(xhr.responseText || '{}');
+        if (obj && typeof obj === 'object') pkgSizeMap = obj;
+      }
+    } catch (e) { /* ignore */ }
+    return pkgSizeMap;
+  }
+  function pkgSizeOf(rel) {
+    const n = pkgSizes()[rel];
+    return typeof n === 'number' ? n : 0;
+  }
+  // 个别游戏包与数据分包版本不一致：分包里实际是 brotli 压缩的 xxx.bin.br，
+  // 但旧版引擎插件仍按未压缩的 xxx.bin.txt 去读。这里把缺失的路径映射到 .br，
+  // 由本地服务解压后同步返回（插件拿到的内容与它期望的未压缩数据一致）。
+  function altBrRelOf(rel) {
+    if (!rel) return '';
+    if (pkgIndex().has(rel)) return '';
+    const cands = [];
+    if (/\.txt$/i.test(rel)) cands.push(rel.replace(/\.txt$/i, '.br'));
+    else cands.push(rel + '.br');
+    for (const c of cands) if (pkgIndex().has(c)) return c;
+    return '';
+  }
+  const brDecompCache = new Map();
+  function fetchBrDecompSync(brRel) {
+    if (brDecompCache.has(brRel)) return brDecompCache.get(brRel);
+    const enc = brRel.split('/').map(encodeURIComponent).join('/');
+    let bytes = fetchRawSync('/wxgame-br/' + encodeURIComponent(gameId()) + '/' + enc);
+    if (!bytes) bytes = fetchB64Sync('/wxgame-br-b64/' + encodeURIComponent(gameId()) + '/' + enc);
+    if (bytes) brDecompCache.set(brRel, bytes);
+    return bytes;
+  }
+  const brDecompSizes = {};
+  function brDecompSizeOf(brRel) {
+    if (typeof brDecompSizes[brRel] === 'number') return brDecompSizes[brRel];
+    let size = 0;
+    try {
+      const xhr = new NativeXHR();
+      const enc = brRel.split('/').map(encodeURIComponent).join('/');
+      xhr.open('GET', '/wxgame-br-meta/' + encodeURIComponent(gameId()) + '/' + enc, false);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const obj = JSON.parse(xhr.responseText || '{}');
+        if (obj && typeof obj.size === 'number') size = obj.size;
+      }
+    } catch (e) { /* ignore */ }
+    brDecompSizes[brRel] = size;
+    return size;
   }
   // 微信运行数据（安装时从本机微信 Applet/<hash>/<appid>/usr 导入的远程资源缓存）
   let usrIndexSet = null;
@@ -290,14 +372,118 @@
     } catch (e) { /* ignore */ }
     return null;
   }
+  // 同步读取原始二进制（比 base64 JSON 省掉服务端编码、客户端 JSON.parse/atob，10MB+ 数据包可省几百毫秒）
+  function fetchRawSync(url) {
+    try {
+      const xhr = new NativeXHR();
+      xhr.open('GET', url, false);
+      try { xhr.overrideMimeType('text/plain; charset=x-user-defined'); } catch (e) { /* ignore */ }
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const s = xhr.responseText || '';
+        const n = s.length;
+        const out = new Uint8Array(n);
+        for (let i = 0; i < n; i++) {
+          const c = s.charCodeAt(i);
+          // x-user-defined 映射：0x00-0x7F 原样，0x80-0xFF 映射到 U+F780..U+F7FF；其余字符说明未按逐字节返回
+          if (c <= 0xff) out[i] = c;
+          else if (c >= 0xf780 && c <= 0xf7ff) out[i] = c - 0xf700;
+          else return null;
+        }
+        return out;
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
   const usrCache = new Map();
-  function fetchUsrSync(rel) {
-    if (usrCache.has(rel)) return usrCache.get(rel);
+  const usrInflight = new Map();
+  function usrRawUrl(rel) {
     const base = CFG.root || '';
-    const id = base.replace(/^\/wxgame\//, '');
-    const bytes = fetchB64Sync('/wxgame-usr-b64/' + encodeURIComponent(id) + '/' + rel.split('/').map(encodeURIComponent).join('/'));
+    const id = CFG.id || base.replace(/^\/wxgame\//, '');
+    return '/wxgame-usr-raw/' + encodeURIComponent(id) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+  }
+  function usrB64Url(rel) {
+    const base = CFG.root || '';
+    const id = CFG.id || base.replace(/^\/wxgame\//, '');
+    return '/wxgame-usr-b64/' + encodeURIComponent(id) + '/' + rel.split('/').map(encodeURIComponent).join('/');
+  }
+  function fetchUsrSync(rel) {
+    if (usrCache.has(rel)) { if (CFG.debug) dbg('usrPrefetch HIT', rel); return usrCache.get(rel); }
+    const inf = usrInflight.get(rel);
+    if (inf) {
+      // 预取还没落地：中止它，避免和同步 XHR 争抢同一条大文件传输
+      if (CFG.debug) dbg('usrPrefetch MISS(inflight, abort)', rel);
+      try { inf.ctrl && inf.ctrl.abort(); } catch (e) { /* ignore */ }
+      usrInflight.delete(rel);
+    }
+    const bytes = fetchRawSync(usrRawUrl(rel)) || fetchB64Sync(usrB64Url(rel));
     usrCache.set(rel, bytes);
     return bytes;
+  }
+  // 大文件预取：启动时后台异步把即将被同步读取的数据包 / wasm 缓存拉进内存，
+  // 避免主线程被 readFileSync 的大文件同步 XHR 卡住（插件加载阶段最明显的耗时之一）。
+  let usrPrefetchStarted = false;
+  function startUsrPrefetch(picks) {
+    if (!Array.isArray(picks) || !picks.length) return;
+    picks.forEach((rel) => {
+      if (!rel || usrCache.has(rel) || usrInflight.has(rel)) return;
+      if (CFG.debug) dbg('prefetch start', rel);
+      let ctrl = null;
+      try { ctrl = new AbortController(); } catch (e) { /* ignore */ }
+      const p = fetch(usrRawUrl(rel), { credentials: 'omit', signal: ctrl ? ctrl.signal : undefined })
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .then((buf) => {
+          if (buf && !usrCache.has(rel)) {
+            const bytes = new Uint8Array(buf);
+            if (bytes.length) usrCache.set(rel, bytes);
+            if (CFG.debug) dbg('prefetch done', rel, bytes.length);
+          }
+        })
+        .catch(() => {})
+        .finally(() => { usrInflight.delete(rel); });
+      usrInflight.set(rel, { promise: p, ctrl });
+    });
+  }
+  function prefetchUsrLarge() {
+    if (usrPrefetchStarted) return;
+    usrPrefetchStarted = true;
+    try {
+      // 服务端生成播放页时直接注入候选大文件列表，省去启动阶段额外的清单请求往返
+      if (Array.isArray(CFG.prefetch) && CFG.prefetch.length) {
+        startUsrPrefetch(CFG.prefetch.map((x) => (typeof x === 'string' ? x : (x && x.rel))));
+        return;
+      }
+      const base = CFG.root || '';
+      const id = CFG.id || base.replace(/^\/wxgame\//, '');
+      if (!id) return;
+      Promise.all([
+        fetch('/wxgame-usr-list/' + encodeURIComponent(id) + '.json', { credentials: 'omit' }).then((r) => (r.ok ? r.json() : [])),
+        fetch('/wxgame-usr-sizes/' + encodeURIComponent(id) + '.json', { credentials: 'omit' }).then((r) => (r.ok ? r.json() : {})),
+      ]).then(([list, sizes]) => {
+        if (!Array.isArray(list) || !list.length) return;
+        const score = (rel) => {
+          const s = String(rel);
+          if (/\.wasm\.br$/i.test(s)) return 4;
+          if (/\.(bin|unityweb)(\.br)?$/i.test(s)) return 3;
+          if (/^__GAME_FILE_CACHE\//.test(s)) return 2;
+          return 1;
+        };
+        const cands = list
+          .filter((rel) => /\.(bin|br|unityweb)(\.br)?$/i.test(String(rel)))
+          .map((rel) => ({ rel, size: Number(sizes && sizes[rel]) || 0, sc: score(rel) }))
+          .filter((x) => x.size >= 64 * 1024)
+          .sort((a, b) => (b.sc - a.sc) || (b.size - a.size));
+        let budget = 80 * 1024 * 1024;
+        const picks = [];
+        for (const c of cands) {
+          if (picks.length >= 6 || budget <= 0) break;
+          if (c.size > budget + 8 * 1024 * 1024) continue;
+          picks.push(c.rel);
+          budget -= c.size;
+        }
+        startUsrPrefetch(picks);
+      }).catch(() => {});
+    } catch (e) { /* ignore */ }
   }
   const pkgCache = new Map();
   // 尝试从游戏包内读取文件（Cocos 构建常把 assets 留在包内，按相对路径读取）
@@ -309,7 +495,9 @@
   }
   function fetchPackageSyncRaw(rel) {
     dbg('pkg fetch', rel);
-    const bytes = fetchB64Sync('/wxgame-b64/' + encodeURIComponent(CFG.id || '') + '/' + rel.split('/').map(encodeURIComponent).join('/'));
+    const id = encodeURIComponent(CFG.id || '');
+    const enc = rel.split('/').map(encodeURIComponent).join('/');
+    const bytes = fetchRawSync('/wxgame-raw/' + id + '/' + enc) || fetchB64Sync('/wxgame-b64/' + id + '/' + enc);
     return bytes;
   }
 
@@ -333,28 +521,38 @@
     return map[ext] || 'application/octet-stream';
   }
 
-  function readFileSyncImpl(filePath, encoding) {
+  function sliceBytes(bytes, position, length) {
+    if (position === undefined && length === undefined) return bytes;
+    const start = Math.max(0, Number(position) || 0);
+    if (start >= bytes.length) return new Uint8Array(0);
+    const end = length === undefined || length === null ? bytes.length : Math.min(bytes.length, start + Math.max(0, Number(length) || 0));
+    return bytes.subarray(start, end);
+  }
+  function bytesToResult(bytes, encoding, position, length) {
+    const view = sliceBytes(bytes, position, length);
+    if (!encoding || /^binary$/i.test(encoding)) return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+    return decodeBytes(view, encoding);
+  }
+  function readFileSyncImpl(filePath, encoding, position, length) {
     const p = normPath(filePath);
-    dbg('fs.readFileSync', p, encoding || '');
+    dbg('fs.readFileSync', p, encoding || '', position === undefined ? '' : ('@' + position + '+' + (length === undefined ? '' : length)));
     const f = files.get(p);
-    if (f) {
-      if (!encoding || /^binary$/i.test(encoding)) return f.data.buffer.slice(f.data.byteOffset, f.data.byteOffset + f.data.byteLength);
-      return decodeBytes(f.data, encoding);
-    }
+    if (f) return bytesToResult(f.data, encoding, position, length);
     // 包内自带文件 / 本机微信导入的资源缓存兜底
     const pkgRel = pkgRelFor(p);
     if (pkgRel && pkgHas(p)) {
       const bytes = fetchPackageSync(pkgRel);
-      if (bytes) {
-        if (!encoding || /^binary$/i.test(encoding)) return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        return decodeBytes(bytes, encoding);
-      }
+      if (bytes) return bytesToResult(bytes, encoding, position, length);
     }
     if (pkgRel && usrHas(p)) {
       const bytes = fetchUsrSync(pkgRel);
-      if (bytes) {
-        if (!encoding || /^binary$/i.test(encoding)) return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        return decodeBytes(bytes, encoding);
+      if (bytes) return bytesToResult(bytes, encoding, position, length);
+    }
+    if (pkgRel) {
+      const brRel = altBrRelOf(pkgRel);
+      if (brRel) {
+        const bytes = fetchBrDecompSync(brRel);
+        if (bytes) return bytesToResult(bytes, encoding, position, length);
       }
     }
     const e = new Error('readFileSync:fail no such file or directory ' + p);
@@ -381,15 +579,68 @@
     memBlob.delete(p);
   }
 
+  function statsOfPath(p, f) {
+    if (f) return new Stats(true, f.data.length, p);
+    if (pkgHas(p)) return new Stats(true, pkgSizeOf(pkgRelFor(p)), p);
+    if (usrHas(p)) return new Stats(true, usrSizeOf(p), p);
+    const brRel = altBrRelOf(pkgRelFor(p));
+    if (brRel) return new Stats(true, brDecompSizeOf(brRel), p);
+    if (dirs.has(p) || p === UDIR + '/') return new Stats(false, 0, p);
+    return null;
+  }
+  function pathExists(p) { return !!statsOfPath(p, files.get(p)); }
+  // 微信小游戏包里大量文本/二进制资源是 brotli 压缩存储的（首字节 0x1b），
+  // 引擎（Laya 等）通过 wx.getFileSystemManager().readCompressedFile({compressionAlgorithm:'br'})
+  // 直接读取解压后的内容。这里走本地服务的 /wxgame-br 路由同步解压返回。
+  const cnBrCache = new Map();
+  let cnBrCacheBytes = 0;
+  const CN_BR_CACHE_MAX = 48 * 1024 * 1024;
+  function brotliPkgBytesSync(p) {
+    const pkgRel = pkgRelFor(p);
+    if (!pkgRel) return null;
+    let rel = pkgRel;
+    if (!pkgIndex().has(rel)) {
+      if (/\.br$/i.test(rel) && pkgIndex().has(rel)) { /* keep */ } else return null;
+    }
+    if (cnBrCache.has(rel)) return cnBrCache.get(rel);
+    const enc = rel.split('/').map(encodeURIComponent).join('/');
+    const bytes = fetchRawSync('/wxgame-br/' + encodeURIComponent(gameId()) + '/' + enc);
+    if (!bytes || !bytes.length) return null;
+    if (bytes.length <= 2 * 1024 * 1024) {
+      cnBrCache.set(rel, bytes);
+      cnBrCacheBytes += bytes.length;
+      while (cnBrCacheBytes > CN_BR_CACHE_MAX && cnBrCache.size > 1) {
+        const k = cnBrCache.keys().next().value;
+        cnBrCacheBytes -= cnBrCache.get(k).length;
+        cnBrCache.delete(k);
+      }
+    }
+    return bytes;
+  }
+  function readCompressedFileImpl(o, extraAlg) {
+    let opts = o;
+    if (typeof o === 'string') opts = { filePath: o, compressionAlgorithm: extraAlg };
+    opts = opts || {};
+    const alg = String(opts.compressionAlgorithm || 'br').toLowerCase();
+    const p = normPath(opts.filePath);
+    dbg('fs.readCompressedFile', p, alg);
+    if (alg === 'br' || alg === 'brotli') {
+      const bytes = brotliPkgBytesSync(p);
+      if (bytes) return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    }
+    const e = new Error('readCompressedFile:fail no such file or directory ' + p);
+    e.errMsg = e.message;
+    throw e;
+  }
   const fsManager = {
     access(o) {
       const p = normPath(o && o.path);
-      if (files.has(p) || dirs.has(p) || p === UDIR + '/' || pkgHas(p) || usrHas(p)) settle(o, 'access', null, {});
+      if (pathExists(p)) settle(o, 'access', null, {});
       else settle(o, 'access', 'no such file or directory', {});
     },
     accessSync(filePath) {
       const p = normPath(filePath);
-      if (!(files.has(p) || dirs.has(p) || p === UDIR + '/' || pkgHas(p) || usrHas(p))) {
+      if (!pathExists(p)) {
         const e = new Error('accessSync:fail no such file or directory ' + p);
         e.errMsg = e.message; throw e;
       }
@@ -447,11 +698,11 @@
     },
     readFile(o) {
       try {
-        const data = readFileSyncImpl(o.filePath, o.encoding);
+        const data = readFileSyncImpl(o.filePath, o.encoding, o.position, o.length);
         settle(o, 'readFile', null, { data });
       } catch (e) { settle(o, 'readFile', e.errMsg || String(e)); }
     },
-    readFileSync(filePath, encoding) { return readFileSyncImpl(filePath, encoding); },
+    readFileSync(filePath, encoding, position, length) { return readFileSyncImpl(filePath, encoding, position, length); },
     rename(o) { try { fsManager.renameSync(o.oldPath, o.newPath); settle(o, 'rename', null, {}); } catch (e) { settle(o, 'rename', e.errMsg || String(e)); } },
     renameSync(oldPath, newPath) {
       const a = normPath(oldPath); const b = normPath(newPath);
@@ -477,17 +728,14 @@
     },
     stat(o) {
       const p = normPath(o.path);
-      const f = files.get(p);
-      if (f) settle(o, 'stat', null, { stats: new Stats(true, f.data.length, p) });
-      else if (pkgHas(p) || usrHas(p)) settle(o, 'stat', null, { stats: new Stats(true, usrHas(p) ? usrSizeOf(p) : 0, p) });
-      else if (dirs.has(p) || p === UDIR + '/') settle(o, 'stat', null, { stats: new Stats(false, 0, p) });
+      const st = statsOfPath(p, files.get(p));
+      if (st) settle(o, 'stat', null, { stats: st });
       else settle(o, 'stat', 'no such file or directory', {});
     },
     statSync(filePath) {
-      const p = normPath(filePath); const f = files.get(p);
-      if (f) return new Stats(true, f.data.length, p);
-      if (pkgHas(p) || usrHas(p)) return new Stats(true, usrHas(p) ? usrSizeOf(p) : 0, p);
-      if (dirs.has(p) || p === UDIR + '/') return new Stats(false, 0, p);
+      const p = normPath(filePath);
+      const st = statsOfPath(p, files.get(p));
+      if (st) return st;
       const e = new Error('statSync:fail no such file or directory ' + p); e.errMsg = e.message; throw e;
     },
     unlink(o) {
@@ -532,7 +780,13 @@
       settle(o, 'unzip', 'unzip not supported in offline runtime', {});
     },
     unzipSync() { const e = new Error('unzipSync:fail not supported'); e.errMsg = e.message; throw e; },
-    readCompressedFile() { settle(arguments[0], 'readCompressedFile', 'not supported', {}); },
+    readCompressedFile(o, extraAlg) {
+      try {
+        const data = readCompressedFileImpl(o, extraAlg);
+        settle(o, 'readCompressedFile', null, { data });
+      } catch (e) { settle(o, 'readCompressedFile', e.errMsg || String(e)); }
+    },
+    readCompressedFileSync(o, extraAlg) { return readCompressedFileImpl(o, extraAlg); },
   };
   function guessExt(p) { const m = /\.([a-z0-9]{1,5})$/i.exec(p); return m ? '.' + m[1].toLowerCase() : ''; }
   function Stats(isFile, size, p) {
@@ -557,7 +811,7 @@
     return {
       brand: 'FlashNest', model: 'PC', pixelRatio: ratio, screenWidth: w, screenHeight: h,
       windowWidth: w, windowHeight: h, statusBarHeight: 0, language: 'zh_CN', version: '8.0.0',
-      system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: NATIVE_PLATFORM, fontSizeSetting: 16, SDKVersion: SDK_VERSION,
+      system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: W.__WXGAME_PC_PLUGIN__ ? NATIVE_PLATFORM : 'devtools', fontSizeSetting: 16, SDKVersion: SDK_VERSION,
       deviceOrientation: h >= w ? 'portrait' : 'landscape', benchmarkLevel: 1, albumAuthorized: true,
       cameraAuthorized: true, locationAuthorized: true, microphoneAuthorized: true, notificationAuthorized: true,
       devicePixelRatio: ratio, screenTop: 0, enableDebug: false, host: { env: 'WeChat' },
@@ -653,7 +907,9 @@
   // 广告：全部去掉；激励视频直接视为「已完整观看」，奖励立即到账
   // ---------------------------------------------------------------------------
   function makeAdBase(kind, opts) {
-    const listeners = { load: [], error: [], close: [], resize: [], show: [] };
+    const listeners = { load: [], error: [], close: [], resize: [], show: [], hide: [] };
+    // 切后台时通知广告实例（部分 Unity SDK 会注册 onHide，缺少该方法会在主循环里抛异常导致黑屏）
+    winHub.on('hide', () => { listeners.hide.forEach((f) => { try { f({}); } catch (e) {} }); });
     const ad = {
       __wxgameAd: kind,
       load() { setTimeout(() => listeners.load.forEach((f) => { try { f({}); } catch (e) {} }), 0); return Promise.resolve(); },
@@ -670,6 +926,8 @@
       offClose(f) { listeners.close = listeners.close.filter((x) => x !== f); },
       onResize(f) { if (isFn(f)) listeners.resize.push(f); },
       offResize(f) { listeners.resize = listeners.resize.filter((x) => x !== f); },
+      onHide(f) { if (isFn(f)) listeners.hide.push(f); },
+      offHide(f) { listeners.hide = listeners.hide.filter((x) => x !== f); },
       style: Object.assign({ left: 0, top: 0, width: 0, height: 0, realWidth: 0, realHeight: 0 }, (opts && opts.style) || {}),
       getRealWidth() { return 0; }, getRealHeight() { return 0; },
     };
@@ -806,13 +1064,14 @@
     const img = new NativeImage();
     // 让 img.src = 'res/a.png' / 'wxfile://usr/...' 这类小游戏路径也能加载
     try {
-      const proto = HTMLImageElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, 'src');
-      Object.defineProperty(img, 'src', {
-        configurable: true,
-        get() { return desc.get.call(this); },
-        set(v) { desc.set.call(this, resolveUrl(v)); },
-      });
+      const desc = NativeImgSrcDesc || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(img), 'src');
+      if (desc && desc.get && desc.set) {
+        Object.defineProperty(img, 'src', {
+          configurable: true,
+          get() { return desc.get.call(this); },
+          set(v) { desc.set.call(this, resolveUrl(v)); },
+        });
+      }
     } catch (e) { /* ignore */ }
     return img;
   }
@@ -1092,8 +1351,90 @@
   }
   const launchOpts = { scene: 1001, query: {}, shareTicket: '', referrerInfo: {}, apiCategory: 'default', forwardMaterials: [], chatType: 0 };
 
+  // ---- 微信云开发：离线本地模拟 ----
+  // 少数单机小游戏只用 wx.cloud 做云存档（loadGameV2 / saveGameV2）。没有真实云环境，
+  // 这里按云函数的返回格式在本地存取：第一次读返回 found:false，存档写进 localStorage。
+  const CLOUD_SAVE_KEY = '__wxcloud_offline_save__';
+  function cloudUidShort() {
+    try { return String(wx.getStorageSync('openid') || 'FlashNest').replace(/[^a-zA-Z0-9]/g, '').slice(-8) || 'f1a5e0d1'; } catch (e) { return 'f1a5e0d1'; }
+  }
+  let cloudMemorySave = null;
+  let cloudSaveLoaded = false;
+  function cloudLoadSave() {
+    if (cloudSaveLoaded) return cloudMemorySave;
+    cloudSaveLoaded = true;
+    try { const raw = localStorage.getItem(CLOUD_SAVE_KEY); cloudMemorySave = raw ? JSON.parse(raw) : null; } catch (e) { cloudMemorySave = null; }
+    return cloudMemorySave;
+  }
+  function cloudStoreSave(obj) {
+    cloudMemorySave = obj;
+    cloudSaveLoaded = true;
+    try {
+      if (obj) localStorage.setItem(CLOUD_SAVE_KEY, JSON.stringify(obj));
+      else localStorage.removeItem(CLOUD_SAVE_KEY);
+    } catch (e) { /* ignore */ }
+  }
+  function cloudCall(name, data) {
+    const fn = String(name || '');
+    const now = Date.now();
+    const uid = cloudUidShort();
+    const requestID = 'offline-cloud-' + now;
+    dbg('wx.cloud.callFunction', fn);
+    if (/loadGame/i.test(fn)) {
+      const saved = cloudLoadSave();
+      if (saved && saved.saveData !== undefined && saved.saveData !== null) {
+        return { result: { success: true, found: true, saveData: saved.saveData, schemaVersion: saved.schemaVersion || 0, migrated: false, revision: saved.revision || ('offline-' + (saved.savedAt || now)), uidShort: uid, serverTime: now, protocol: 2 }, errMsg: 'cloud.callFunction:ok', requestID };
+      }
+      return { result: { success: true, found: false, uidShort: uid, serverTime: now, protocol: 2 }, errMsg: 'cloud.callFunction:ok', requestID };
+    }
+    if (/saveGame/i.test(fn)) {
+      const d = (data && typeof data === 'object') ? data : {};
+      const payload = d.saveData !== undefined ? d.saveData : d;
+      const rev = 'offline-' + now;
+      cloudStoreSave({ saveData: payload, schemaVersion: Number(d.schemaVersion || 0), revision: rev, savedAt: now });
+      return { result: { success: true, backedUp: false, safeToOverwrite: true, protocol: 2, uidShort: uid, serverTime: now, revision: rev }, errMsg: 'cloud.callFunction:ok', requestID };
+    }
+    if (/resetSave/i.test(fn)) {
+      cloudStoreSave(null);
+      return { result: { success: true }, errMsg: 'cloud.callFunction:ok', requestID };
+    }
+    return { result: { success: true, data: {}, uidShort: uid, serverTime: now }, errMsg: 'cloud.callFunction:ok', requestID };
+  }
+  function cloudCallFunction(opts) {
+    const o = opts || {};
+    let res;
+    try { res = cloudCall(o.name, o.data); } catch (e) {
+      const err = { errMsg: 'cloud.callFunction:fail ' + (e && e.message ? e.message : e) };
+      setTimeout(() => { try { o.fail && o.fail(err); } catch (x) {} try { o.complete && o.complete(err); } catch (x) {} }, 0);
+      return Promise.reject(err);
+    }
+    setTimeout(() => {
+      try { o.success && o.success(res); } catch (e) { console.error(e); }
+      try { o.complete && o.complete(res); } catch (e) { /* ignore */ }
+    }, 0);
+    return Promise.resolve(res);
+  }
+  function CloudCtor(cfg) {
+    this.config = cfg || {};
+    this.callFunction = cloudCallFunction;
+    this.callContainer = cloudCallFunction;
+    this.CloudID = function (x) { return x; };
+    this.CDN = function (x) { return x; };
+    this.database = function () { return { collection: function () { return {}; } }; };
+  }
+  const cloudApi = {
+    init(opts) { dbg('wx.cloud.init'); return { errMsg: 'cloud.init:ok' }; },
+    Cloud: CloudCtor,
+    callFunction: cloudCallFunction,
+    callContainer: cloudCallFunction,
+    CloudID(x) { return x; },
+    CDN(x) { return x; },
+    database() { return { collection() { return {}; } }; },
+  };
+
   const wx = {
     env: { USER_DATA_PATH },
+    cloud: cloudApi,
     // ---- 广告（全部去广告）----
     ...adApis,
     // ---- 系统 ----
@@ -1254,6 +1595,8 @@
     offKeyboardInput(f) { keyHub.off('kbinput', f); }, offKeyboardConfirm(f) { keyHub.off('kbconfirm', f); }, offKeyboardComplete(f) { keyHub.off('kbcomplete', f); },
     getUpdateManager() { return updateManager; },
     getPerformance() { return { now: () => performance.now() }; },
+    // WASM 分包（wasmcode1/wasmcode2）同步信号：子包已在本地同步编译好，wait 无需阻塞
+    createSignal() { return { wait() {}, notify() {} }; },
     getOpenDataContext() { return openDataContext; },
     getSharedCanvas() { return openDataContext.canvas; },
     onMessage(f) {}, getFriendCloudStorage(o) { settle(o, 'getFriendCloudStorage', null, { data: [] }); },
@@ -1306,6 +1649,50 @@
   });
   try { Object.defineProperty(wx, 'then', { value: undefined }); } catch (e) {}
   W.wx = wxProxy;
+
+  // ---------------------------------------------------------------------------
+  // 离线假后端：上报 / 统计 / 登录 / 配置类外网接口改走本地 /wxmock 立即应答
+  // （保留原请求方法、请求体与响应格式，避免加载阶段被外网请求拖慢或报错）
+  // ---------------------------------------------------------------------------
+  const MOCK_HOST_RE = /(^|\.)(datanexus\.qq\.com|gravity-engine\.com|flysheep\.com|tencentscf\.com|cdp\.cloud\.unity\.cn|umeng\.com|growingio\.com|thinkingdata\.cn|gameanalytics\.com|appsflyer\.com|adjust\.com)$/i;
+  const ASSET_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|mp3|wav|ogg|m4a|aac|mp4|webm|bundle|bin|br|wasm|zip|ttf|otf|woff2?|atlas|plist|skel|dat|unityweb|js|css|html?)$/i;
+  function isMockableUrl(raw) {
+    let u;
+    try { u = new URL(String(raw), location.href); } catch (e) { return false; }
+    const host = u.hostname.toLowerCase();
+    if (!host || host === location.hostname || host === '127.0.0.1' || host === 'localhost') return false;
+    if (MOCK_HOST_RE.test(host)) return true;
+    // 常见接口子域（api. / report. / log. 等）：只拦接口调用，不拦静态资源
+    if (/^(api|report|report-api|log|logs|analytics|stat|stats|track|tracker|monitor|metrics|sdk|gateway|passport|login|user|account|pay|service)\./i.test(host)) {
+      return !ASSET_EXT_RE.test(u.pathname);
+    }
+    return false;
+  }
+  function mockUrlFor(raw) {
+    try {
+      return '/wxmock?url=' + encodeURIComponent(new URL(String(raw), location.href).href);
+    } catch (e) { return raw; }
+  }
+  try {
+    const origXhrOpen = NativeXHR.prototype.open;
+    NativeXHR.prototype.open = function (method, url) {
+      let target = url;
+      try { if (isMockableUrl(target)) target = mockUrlFor(target); } catch (e) { /* ignore */ }
+      if (arguments.length > 2) return origXhrOpen.apply(this, [method, target, arguments[2], arguments[3], arguments[4]]);
+      return origXhrOpen.call(this, method, target);
+    };
+  } catch (e) { /* ignore */ }
+  if (NativeFetch) {
+    // 用原生的 fetch 发出去（input 可能是字符串 / URL / Request），只把命中假后端的 URL 改写成 /wxmock
+    W.fetch = function (input, init) {
+      let target = input;
+      try {
+        const raw = typeof input === 'string' ? input : (input && input.url) || '';
+        if (raw && isMockableUrl(raw)) target = mockUrlFor(raw);
+      } catch (e) { /* ignore */ }
+      return NativeFetch(target, init);
+    };
+  }
 
   // ---------------------------------------------------------------------------
   // WXWebAssembly：Unity 等引擎插件通过它加载 wasm（wasmcode/*.wasm.br）
@@ -1376,9 +1763,103 @@
     } catch (e) { /* ignore */ }
     throw lastErr || new Error('WXWebAssembly: 无法加载 ' + p);
   }
+  // 代码分包（wasmcode1/wasmcode2）预编译缓存：
+  // 主线程不允许同步编译 >8MB 的 wasm，所以在启动后后台 fetch + WebAssembly.compile，
+  // 游戏首次触发缺失函数时直接用已编译 Module 同步 new Instance（瞬间完成，保证 signal.wait() 前函数表就绪）
+  const subWasmCache = new Map(); // rel -> { state, module, promise }
+  function subWasmRelOf(p) {
+    const s = String(p || '').trim().replace(/^\.?\/+/, '');
+    const m = /^(wasmcode[12]\/[^?#]+)/i.exec(s);
+    return m ? m[1] : '';
+  }
+  function loadSubWasmModule(rel) {
+    if (subWasmCache.has(rel)) return subWasmCache.get(rel);
+    const entry = { state: 'pending', module: null, promise: null };
+    subWasmCache.set(rel, entry);
+    const url = GAME_ROOT + '/' + rel.split('/').map(encodeURIComponent).join('/');
+    entry.promise = (async () => {
+      let lastErr = null;
+      try {
+        const resp = await fetch(url, { credentials: 'omit' });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        let bytes = new Uint8Array(await resp.arrayBuffer());
+        if (!looksLikeWasm(bytes) && typeof W.DecompressionStream === 'function') {
+          try {
+            const stream = new W.Blob([bytes]).stream().pipeThrough(new W.DecompressionStream('br'));
+            const dec = new Uint8Array(await new W.Response(stream).arrayBuffer());
+            if (looksLikeWasm(dec)) bytes = dec;
+          } catch (e) { /* ignore */ }
+        }
+        if (!looksLikeWasm(bytes)) throw new Error('不是有效的 wasm 文件');
+        const mod = await RealWA.compile(bytes);
+        entry.module = mod;
+        entry.state = 'ok';
+        if (CFG.debug) dbg('precompiled subwasm', rel, bytes.length);
+        return mod;
+      } catch (e) {
+        lastErr = e;
+        entry.state = 'fail';
+        throw lastErr;
+      }
+    })();
+    entry.promise.catch(() => {});
+    return entry;
+  }
+  function precompileSubWasms(list) {
+    if (!Array.isArray(list)) return;
+    list.forEach((rel) => { if (typeof rel === 'string' && /^wasmcode[12]\//i.test(rel)) loadSubWasmModule(rel); });
+  }
+  // 同步 thenable：让 .then(fn) 立即执行，供代码分包（wasm-split）在 wait() 前同步完成实例化
+  function syncThenable(value, err) {
+    let state = err ? -1 : 1;
+    let val = err || value;
+    const make = () => ({
+      then(onF, onR) {
+        if (state === 1) {
+          if (typeof onF === 'function') {
+            try { return syncThenable(onF(val)); } catch (e) { return syncThenable(null, e); }
+          }
+          return make();
+        }
+        if (typeof onR === 'function') {
+          try { return syncThenable(onR(val)); } catch (e) { return syncThenable(null, e); }
+        }
+        return make();
+      },
+      catch(onR) { return this.then(null, onR); },
+      finally(fn) { try { if (typeof fn === 'function') fn(); } catch (e) {} return make(); },
+    });
+    return make();
+  }
+  function isSubWasmPath(p) {
+    return /^wasmcode[12]\//i.test(String(p || '').replace(/^\.?\/+/, ''));
+  }
+  function wxInstantiateSync(p, imports) {
+    const rel = subWasmRelOf(p);
+    if (!rel) return null;
+    const entry = loadSubWasmModule(rel);
+    if (entry.state === 'ok' && entry.module) {
+      try {
+        const instance = new RealWA.Instance(entry.module, imports);
+        if (CFG.debug) dbg('WXWebAssembly sync instantiate OK', rel);
+        return syncThenable({ module: entry.module, instance });
+      } catch (e) {
+        if (CFG.debug) dbg('WXWebAssembly sync instantiate failed', rel, e && e.message);
+        return null;
+      }
+    }
+    if (entry.state === 'pending' && entry.promise) {
+      return entry.promise.then((mod) => ({ module: mod, instance: new RealWA.Instance(mod, imports) }));
+    }
+    return null;
+  }
   function wxInstantiate(wasmOrPath, imports, opts) {
     const isBytes = wasmOrPath && (wasmOrPath instanceof ArrayBuffer || ArrayBuffer.isView(wasmOrPath));
     if (isBytes) return RealWA.instantiate(wasmOrPath, imports);
+    if (isSubWasmPath(wasmOrPath)) {
+      const r = wxInstantiateSync(wasmOrPath, imports);
+      if (r) return r;
+    }
     return wxWasmBytes(wasmOrPath).then((bytes) => RealWA.instantiate(bytes, imports));
   }
   async function wxInstantiateStreaming(source, imports, opts) {
@@ -1444,6 +1925,10 @@
   });
 
   bindInput();
+  // 启动后立刻在后台预取大资源（数据包 / wasm），赶在插件同步 readFileSync 前就绪
+  prefetchUsrLarge();
+  // 代码分包 wasm 提前异步编译，等游戏首次用到时同步实例化
+  precompileSubWasms(CFG.precompile);
 
   // 供 runtime.js 使用
   W.__WXGAME_SHIM__ = { resolveUrl, hub, settle, sysInfo };

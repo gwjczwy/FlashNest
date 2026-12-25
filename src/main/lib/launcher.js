@@ -1,5 +1,8 @@
 'use strict';
 
+// 小游戏上报 / 统计 / 登录 / 配置类接口域名：统一交给本地假后端快速应答
+const WX_MOCK_HOST_RE = /(^|\.)(datanexus\.qq\.com|gravity-engine\.com|flysheep\.com|tencentscf\.com|cdp\.cloud\.unity\.cn|umeng\.com|growingio\.com|thinkingdata\.cn|gameanalytics\.com)$/i;
+
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
@@ -661,7 +664,9 @@ class LauncherService {
       return Promise.resolve({ reused: true });
     }
     const localBase = `http://127.0.0.1:${this.localServer.port}`;
-    const sess = session.fromPartition(`wxplay-${game.id}-${Date.now().toString(36)}`);
+    // 持久化会话分区：localStorage（wx.setStorageSync）与 wxfile 存档随应用退出保留，
+    // 每次打开同一个游戏都复用同一份存档（之前每次新建临时分区导致每次从头开始玩）
+    const sess = session.fromPartition(`persist:wxplay-${game.id}`);
     const debug = process.env.FLASHNEST_WX_DEBUG === '1';
     // 去广告：广告 / 统计域名一律不请求（运行时垫片里还有一层拦截）
     const AD_BLOCK = [
@@ -671,18 +676,48 @@ class LauncherService {
       /(^|\.)adx\.qq\.com$/i, /(^|\.)tads\.qq\.com$/i, /(^|\.)gdtimg\.com$/i,
       /(^|\.)ad\.weixin\.qq\.com$/i,
     ];
+    // 调试用网络日志：FLASHNEST_WX_NETLOG=<文件路径> 时，把每次外部请求的开始/结束/耗时/状态码写入文件（分析加载慢用）
+    const netLogFile = process.env.FLASHNEST_WX_NETLOG || '';
+    const netStart = new Map();
+    const netLog = (line) => {
+      try { console.log('[wxnet] ' + line); } catch { /* ignore */ }
+      if (!netLogFile) return;
+      try { fs.appendFileSync(netLogFile, `${game.id}\t${Date.now()}\t${line}\n`); } catch { /* ignore */ }
+    };
+    const netOn = !!netLogFile;
     sess.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+      let blocked = '';
       try {
         const u = new URL(details.url);
         const isLocal = u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+        if (netOn) {
+          let body = '';
+          try {
+            if (Array.isArray(details.uploadData) && details.uploadData.length) {
+              const buf = Buffer.concat(details.uploadData.map((d) => (d.bytes ? Buffer.from(d.bytes) : Buffer.from(String(d.file || '')))));
+              body = ' body=' + JSON.stringify(buf.toString('utf8').slice(0, 1500));
+            }
+          } catch { /* ignore */ }
+          netStart.set(details.id, { t: Date.now(), url: details.url });
+          netLog(`START ${details.id} ${details.method} ${details.resourceType || ''} ${details.url}${body}`);
+        }
         if (!isLocal && AD_BLOCK.some((re) => re.test(u.hostname))) {
           if (debug) console.log('[wxplay] block ad request', details.url.slice(0, 140));
+          if (netOn) netLog(`BLOCK-AD ${details.id} ${details.url}`);
           callback({ cancel: true });
           return;
         }
         if (!isLocal && /(^|\.)(ad|ads|adx|gdt|advert)[.-]/i.test(u.hostname)) {
           if (debug) console.log('[wxplay] block ad-like request', details.url.slice(0, 140));
+          if (netOn) netLog(`BLOCK-AD ${details.id} ${details.url}`);
           callback({ cancel: true });
+          return;
+        }
+        // 兜底：没走垫片 XHR/fetch 的上报 / 登录 / 配置类外网请求（img、sendBeacon、引擎原生请求等），
+        // 一律改到本地假后端立即应答，避免加载阶段被外网请求拖住
+        if (!isLocal && WX_MOCK_HOST_RE.test(u.hostname)) {
+          if (netOn) netLog(`MOCK ${details.id} ${details.url}`);
+          callback({ redirectURL: `${localBase}/wxmock?url=${encodeURIComponent(details.url)}` });
           return;
         }
       } catch {
@@ -690,6 +725,18 @@ class LauncherService {
       }
       callback({});
     });
+    if (netOn) {
+      sess.webRequest.onCompleted({ urls: ['http://*/*', 'https://*/*'] }, (details) => {
+        const st = netStart.get(details.id);
+        const ms = st ? Date.now() - st.t : -1;
+        netLog(`DONE ${details.id} ${details.statusCode} ${ms}ms ${details.ip || ''} ${details.url}`);
+      });
+      sess.webRequest.onErrorOccurred({ urls: ['http://*/*', 'https://*/*'] }, (details) => {
+        const st = netStart.get(details.id);
+        const ms = st ? Date.now() - st.t : -1;
+        netLog(`ERROR ${details.id} ${ms}ms ${details.error || ''} ${details.url}`);
+      });
+    }
 
     const work = screen.getPrimaryDisplay().workAreaSize;
     const maxW = Math.max(480, Math.min(1280, work.width - 60));
@@ -752,6 +799,13 @@ class LauncherService {
       });
       win.webContents.on('did-fail-load', (_e, code, desc, url) => {
         console.log('[wxplay] did-fail-load', code, desc, url);
+      });
+    } else if (netOn) {
+      win.webContents.on('console-message', (_e, level, message) => {
+        if (level >= 2) netLog(`CONSOLE-${level} ${String(message).slice(0, 400)}`);
+      });
+      win.webContents.on('did-fail-load', (_e, code, desc, url) => {
+        netLog(`FAIL-LOAD ${code} ${desc} ${url}`);
       });
     }
     win.once('ready-to-show', () => win.show());

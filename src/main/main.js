@@ -22,6 +22,9 @@ const wxsearch = require('./lib/wxsearch');
 
 const APP_NAME = 'FlashNest';
 app.setName(APP_NAME);
+// 微信 Unity 代码分包（wasmcode1/wasmcode2）在主线程同步实例化时体积可能超过 8MB，
+// 开启后 Chromium 才允许同步 WebAssembly.Instance/Module；仅影响本地可信游戏包。
+try { app.commandLine.appendSwitch('enable-features', 'WebAssemblyUnlimitedSyncCompilation'); } catch { /* ignore */ }
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.flashnest.app');
