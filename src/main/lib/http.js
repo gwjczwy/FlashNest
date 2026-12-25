@@ -49,7 +49,10 @@ function createHttpClient(session, hooks = {}) {
   };
 
   async function request(url, options = {}) {
-    const { binary = false, referer = '', timeout = 25000, maxBytes = 300 * 1024 * 1024 } = options;
+    const {
+      binary = false, referer = '', timeout = 25000, maxBytes = 300 * 1024 * 1024,
+      method = 'GET', body = null, headers: extraHeaders = {},
+    } = options;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     const headers = {
@@ -57,6 +60,7 @@ function createHttpClient(session, hooks = {}) {
       Accept: binary
         ? '*/*'
         : 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+      ...extraHeaders,
     };
     // Chromium 网络栈会把 Referer 当成受限头：直接放在 headers 里时，默认的 referrer 策略在
     // 跨域 / 重定向场景下会报 invalid referrer 并取消请求。改用 headers.Referer + referrerPolicy:
@@ -65,13 +69,14 @@ function createHttpClient(session, hooks = {}) {
     let response;
     try {
       const fetchOptions = {
-        method: 'GET',
+        method,
         headers,
         redirect: 'follow',
         credentials: 'include',
         signal: controller.signal,
       };
-      if (referer) fetchOptions.referrerPolicy = 'unsafe-url';
+      if (body !== null && body !== undefined) fetchOptions.body = body;
+      if (referer || headers.Referer) fetchOptions.referrerPolicy = 'unsafe-url';
       response = await session.fetch(url, fetchOptions);
     } catch (error) {
       clearTimeout(timer);

@@ -241,7 +241,7 @@
           <div>
             <div class="eyebrow">WECHAT MINI GAMES</div>
             <h1>微信小游戏</h1>
-            <p>把本机微信里缓存的小游戏一键收进本地库，离线也能打开；也可以免登录搜索微信小游戏，不需要微信账号、Token 或 Cookie。</p>
+            <p>把本机微信里缓存的小游戏一键收进本地库，离线也能打开；也可以直接搜索微信小游戏（和微信「搜一搜 → 小游戏」同源），点下载后由本机微信拉取代码包并保存到本地离线运行。</p>
           </div>
           <div class="head-actions">
             <button class="btn btn-primary" id="wx-scan-btn" type="button"><span data-ico="scan"></span>一键扫描本地微信小游戏</button>
@@ -253,7 +253,7 @@
             <div class="wx-panel-head">
               <div>
                 <h3>本机微信缓存 <span class="count-badge" id="wx-local-count">0</span></h3>
-                <p>扫描本机微信已下载的小游戏包，点「添加到本地」后就能在本地库里离线打开。</p>
+                <p>扫描本机微信已下载的小游戏包（兼容微信 4.x 新目录），点「添加到本地」后就能在本地库里离线打开。</p>
               </div>
               <span class="wx-safe-tag"><span data-ico="shield"></span>只读本地缓存</span>
             </div>
@@ -264,13 +264,13 @@
             <div class="wx-panel-head">
               <div>
                 <h3>搜索微信小游戏</h3>
-                <p>免登录搜索公开目录；有公开下载源的小游戏可以直接下载到本地。</p>
+                <p>先匿名请求微信官方小游戏搜索接口；接口要求登录态时才复用本机微信会话（只读缓存、严格限频、不后台轮询），不输入账号密码。</p>
               </div>
-              <span class="wx-safe-tag"><span data-ico="wifi"></span>免登录</span>
+              <span class="wx-safe-tag"><span data-ico="shield"></span>微信官方接口</span>
             </div>
             <div class="search-field wx-search-field">
               <span class="search-ico" data-ico="search"></span>
-              <input id="wx-search" type="text" placeholder="搜索游戏名或简介，例如：跳一跳、羊了个羊…" autocomplete="off" spellcheck="false">
+              <input id="wx-search" type="text" placeholder="搜索微信小游戏，例如：跳一跳、羊了个羊、消除…" autocomplete="off" spellcheck="false">
               <button class="field-clear" id="wx-search-clear" type="button" hidden aria-label="清空搜索"><span data-ico="close"></span></button>
             </div>
             <div id="wx-search-results" class="wx-results"></div>

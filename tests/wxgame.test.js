@@ -100,6 +100,85 @@ test('扫描本机缓存：只收小游戏，解析引擎/分包/插件/运行�
   }
 });
 
+test('扫描微信 4.x（radium）缓存布局：__WITHOUT_MULTI_PLUGINCODE__、local/<appid>/usr、icon/<appid>_<hash>.png', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wx4x-'));
+  const applet = path.join(base, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'app_data', 'radium', 'users', 'd84a4766fe98d9fc5ce867cc29dd9e5d', 'applet');
+  const appid = 'wx7eff530bd5794fc3';
+  try {
+    fs.mkdirSync(path.join(applet, 'packages'), { recursive: true });
+    // 4.x 根目录由 existingWechatRoots 通过 * 通配展开发现
+    const roots = wxgame.existingWechatRoots({ platform: 'darwin', homeDir: base, env: {} });
+    assert.ok(roots.some((p) => p === applet), 'should discover 4.x radium users/*/applet root');
+
+    const verDir = path.join(applet, 'packages', appid, '88');
+    fs.mkdirSync(verDir, { recursive: true });
+    const mainPkg = path.join(verDir, '__WITHOUT_MULTI_PLUGINCODE__.wxapkg');
+    fs.writeFileSync(mainPkg, buildWxapkg([
+      ['/game.js', 'require("./wasmcode/game.js")'],
+      ['/app-config.json', JSON.stringify({ deviceOrientation: 'portrait', subPackages: [{ name: 'wasmcode', root: '/wasmcode/' }] })],
+    ]));
+    fs.writeFileSync(path.join(verDir, '_libs_.wxapkg'), buildWxapkg([['/libs/game.js', '// libs']]));
+    const usrDir = path.join(applet, 'local', appid, 'usr');
+    fs.mkdirSync(path.join(usrDir, '__GAME_FILE_CACHE', 'WebGL'), { recursive: true });
+    fs.writeFileSync(path.join(usrDir, '__GAME_FILE_CACHE', 'WebGL', 'x.bundle'), 'bundle');
+    fs.writeFileSync(path.join(usrDir, 'gamecaches.tmp'), 'cache');
+    fs.mkdirSync(path.join(applet, 'icon'), { recursive: true });
+    fs.writeFileSync(path.join(applet, 'icon', `${appid}_22e3e8e8ef7a5d38523915410a98c8d7.png`), Buffer.from('89504e470d0a1a0a', 'hex'));
+    // 0 字节图标应被忽略
+    fs.writeFileSync(path.join(applet, 'icon', 'wx0000000000000001_abc.png'), '');
+
+    const res = wxgame.scanLocalGames({ catalog: new Map(), roots: [applet] });
+    assert.equal(res.games.length, 1);
+    const g = res.games[0];
+    assert.equal(g.appid, appid);
+    assert.equal(g.version, '88');
+    assert.equal(g.usrDir, usrDir);
+    assert.ok(g.usrSize > 0);
+    assert.equal(g.pkgFiles[0], mainPkg, 'main package should be sorted first');
+    assert.ok(g.icon.startsWith('data:image/png;base64,'));
+    assert.ok(g.iconFile.includes(`${appid}_`));
+    assert.equal(wxgame.findIconFile(applet, 'wx0000000000000001'), '');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('enrichLocalGames 用微信官方资料接口补全真实游戏名 / 图标并缓存', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxinfo-'));
+  try {
+    let calls = 0;
+    const http = {
+      request: async (url) => {
+        calls++;
+        assert.ok(url.includes('getpcappinfo?appid=wx7eff530bd5794fc3'));
+        return {
+          buffer: Buffer.from(JSON.stringify({
+            errcode: 0,
+            data: {
+              appid: 'wx7eff530bd5794fc3',
+              app_info: { app_name: '挪车车达人', app_icon: 'https://mmbiz.qpic.cn/icon.png' },
+              device_orientation: 'portrait',
+            },
+          })),
+        };
+      },
+    };
+    const games = [{ appid: 'wx7eff530bd5794fc3', name: '微信小游戏 4FC3', icon: '', named: false }];
+    await wxgame.enrichLocalGames(games, { dataDir, http });
+    assert.equal(games[0].name, '挪车车达人');
+    assert.equal(games[0].named, true);
+    assert.equal(games[0].icon, 'https://mmbiz.qpic.cn/icon.png');
+    assert.equal(calls, 1);
+    // 第二次命中缓存，不再请求
+    const again = [{ appid: 'wx7eff530bd5794fc3', name: '微信小游戏 4FC3', icon: '' }];
+    await wxgame.enrichLocalGames(again, { dataDir, http });
+    assert.equal(again[0].name, '挪车车达人');
+    assert.equal(calls, 1);
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('从本机缓存添加到本地库并生成 wxgame 记录', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxadd-'));
   const root = path.join(base, 'wxroot');

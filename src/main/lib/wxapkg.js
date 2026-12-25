@@ -35,10 +35,21 @@ function decryptPcWxapkg(buffer, appid) {
   const decipher = crypto.createDecipheriv('aes-256-cbc', key, PC_IV);
   decipher.setAutoPadding(false);
   const head = Buffer.concat([decipher.update(body.subarray(0, PC_HEAD_SIZE)), decipher.final()]);
+  // 加密头按 1024 字节补齐做 PKCS#7，明文可能不足 1024 字节：去掉末尾填充，
+  // 否则目录表正好跨过 1024 边界时会错位（微信 4.x 多分包小游戏常见）。
+  let prefix = head;
+  const pad = head[PC_HEAD_SIZE - 1];
+  if (pad >= 1 && pad <= 16) {
+    let valid = true;
+    for (let i = PC_HEAD_SIZE - pad; i < PC_HEAD_SIZE; i++) {
+      if (head[i] !== pad) { valid = false; break; }
+    }
+    if (valid) prefix = head.subarray(0, PC_HEAD_SIZE - pad);
+  }
   const rest = Buffer.from(body.subarray(PC_HEAD_SIZE));
   const xorKey = appid.charCodeAt(appid.length - 2) & 0xff;
   for (let i = 0; i < rest.length; i++) rest[i] ^= xorKey;
-  return Buffer.concat([head, rest]);
+  return Buffer.concat([prefix, rest]);
 }
 
 /** 把包内路径变成安全的相对路径；非法路径返回空串。 */

@@ -76,9 +76,14 @@ function appidFromWxId(id) {
 
 /**
  * 返回可能的微信小游戏缓存根目录（根目录下包含 packages/<appid>/<version>/*.wxapkg 与 icon/<appid>.png）。
- * macOS 3.x: ~/Library/Containers/com.tencent.xinWeChat/Data/.wxapplet
- * macOS 4.x: ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/Applet
- * Windows 3.x: %APPDATA%/Tencent/xwechat/radium/Applet（或 Documents/WeChat Files/Applet）
+ * 支持两种目录布局：
+ *  - 旧版（3.x / 早期 4.x）：<根>/packages、<根>/icon、<根>/Applet/<hash>/<appid>/usr
+ *  - 微信 4.x（xwechat / radium，本机 4.2.1 实测）：
+ *      ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/<hash>/applet
+ *      ├─ packages/<appid>/<version>/{__WITHOUT_MULTI_PLUGINCODE__.wxapkg,_libs_.wxapkg,...}
+ *      ├─ local/<appid>/usr/{gamecaches,__GAME_FILE_CACHE,...}
+ *      └─ icon/<appid>_<hash>.png
+ * 带 * 的路径由 existingWechatRoots() 展开。
  */
 function wechatCacheRoots(options = {}) {
   const platform = options.platform || process.platform;
@@ -88,34 +93,61 @@ function wechatCacheRoots(options = {}) {
   const push = (p) => { if (p && !roots.includes(p)) roots.push(p); };
   if (platform === 'darwin' || platform === 'linux') {
     const container = path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data');
+    const radium = path.join(container, 'Documents', 'app_data', 'radium');
+    // 微信 4.x（xwechat / radium）每个登录账号一个 <hash> 目录：优先用最新的 4.x 缓存
+    push(path.join(radium, 'users', '*', 'applet'));
+    push(path.join(radium, 'Applet'));
+    push(path.join(radium, 'users', '*', 'Applet'));
     push(path.join(container, '.wxapplet'));
-    push(path.join(container, 'Documents', 'app_data', 'radium', 'Applet'));
     push(path.join(container, 'Documents', 'xwechat_files', 'Applet'));
+    push(path.join(container, 'Documents', 'xwechat_files', 'applet'));
     push(path.join(home, 'Library', 'Application Support', 'com.tencent.xinWeChat', '.wxapplet'));
-    if (platform === 'darwin' && home !== '/Users/windows') {
-      // 仅用于测试的第二个候选路径
-      push(path.join(home, 'Library', 'Application Support', 'com.tencent.xinWeChat', 'radium', 'Applet'));
-    }
   }
   if (platform === 'win32' || options.allPlatforms) {
     const appdata = env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    push(path.join(appdata, 'Tencent', 'xwechat', 'radium', 'users', '*', 'applet'));
     push(path.join(appdata, 'Tencent', 'xwechat', 'radium', 'Applet'));
+    push(path.join(appdata, 'Tencent', 'xwechat', 'All Users', 'config', 'radium', 'users', '*', 'applet'));
     push(path.join(appdata, 'Tencent', 'xwechat', 'All Users', 'config', 'radium', 'Applet'));
     push(path.join(appdata, 'Tencent', 'WeChat', 'Applet'));
     push(path.join(home, 'Documents', 'WeChat Files', 'Applet'));
+    push(path.join(home, 'Documents', 'WeChat Files', 'AppData', 'radium', 'users', '*', 'applet'));
     push(path.join(home, 'Documents', 'xwechat_files', 'Applet'));
+    push(path.join(home, 'Documents', 'xwechat_files', 'applet'));
   }
   return roots;
 }
 
+function isDir(p) {
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
+
+/** 展开路径里的 *（只匹配目录，忽略隐藏目录）。 */
+function expandGlob(pattern) {
+  const star = pattern.indexOf('*');
+  if (star < 0) return [pattern];
+  const dir = pattern.slice(0, star).replace(/[\\/]+$/, '') || path.sep;
+  const rest = pattern.slice(star + 1).replace(/^[\\/]+/, '');
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const out = [];
+  for (const name of names) {
+    if (name.startsWith('.')) continue;
+    const candidate = path.join(dir, name, rest);
+    if (rest.includes('*')) out.push(...expandGlob(candidate));
+    else if (isDir(candidate)) out.push(candidate);
+  }
+  return out;
+}
+
 function existingWechatRoots(options = {}) {
-  return wechatCacheRoots(options).filter((p) => {
-    try {
-      return fs.statSync(p).isDirectory();
-    } catch {
-      return false;
+  const out = [];
+  for (const pattern of wechatCacheRoots(options)) {
+    for (const p of expandGlob(pattern)) {
+      if (!out.includes(p) && isDir(p)) out.push(p);
     }
-  });
+  }
+  return out;
 }
 
 function readIconData(file, mime) {
@@ -128,12 +160,23 @@ function readIconData(file, mime) {
   }
 }
 
+/** 微信 4.x 的图标文件名是 <appid>_<hash>.png；旧版是 <appid>.png。 */
 function findIconFile(root, appid) {
-  for (const name of [`${appid}.png`, `${appid}.jpg`, `${appid}.jpeg`, `${appid}.webp`]) {
-    const file = path.join(root, 'icon', name);
+  const iconDir = path.join(root, 'icon');
+  for (const ext of ['.png', '.jpg', '.jpeg', '.webp']) {
+    const file = path.join(iconDir, appid + ext);
     try {
-      if (fs.statSync(file).isFile()) return file;
+      if (fs.statSync(file).size > 0) return file;
     } catch { /* continue */ }
+  }
+  let names = [];
+  try { names = fs.readdirSync(iconDir); } catch { return ''; }
+  for (const ext of ['.png', '.jpg', '.jpeg', '.webp']) {
+    const hit = names.find((n) => n.startsWith(appid + '_') && n.toLowerCase().endsWith(ext));
+    if (hit) {
+      const file = path.join(iconDir, hit);
+      try { if (fs.statSync(file).size > 0) return file; } catch { /* ignore */ }
+    }
   }
   return '';
 }
@@ -168,12 +211,21 @@ function listVersions(pkgDir) {
   return names.sort((a, b) => compareVersion(b, a));
 }
 
+function mainPackageRank(name) {
+  // 微信 4.x 小游戏（尤其是 Cocos / Unity / Laya）主包叫 __WITHOUT_MULTI_PLUGINCODE__.wxapkg，
+  // 旧版是 __APP__.wxapkg；其余 _libs_ / _subpackages_* / _wasmcode_ 等都算分包。
+  if (name === '__WITHOUT_MULTI_PLUGINCODE__.wxapkg') return 0;
+  if (name === '__APP__.wxapkg') return 1;
+  if (name === '__FULL__.wxapkg') return 2;
+  return 3;
+}
+
 function listWxapkgFiles(dir) {
   try {
     return fs.readdirSync(dir)
       .filter((n) => /\.wxapkg$/i.test(n))
       .map((n) => ({ name: n, file: path.join(dir, n) }))
-      .sort((a, b) => (a.name === '__APP__.wxapkg' ? -1 : b.name === '__APP__.wxapkg' ? 1 : a.name.localeCompare(b.name)));
+      .sort((a, b) => mainPackageRank(a.name) - mainPackageRank(b.name) || a.name.localeCompare(b.name));
   } catch {
     return [];
   }
@@ -189,28 +241,59 @@ function detectEngine(gamePlugins, files) {
   return '原生';
 }
 
+// 主包解析缓存：wx:scan / wx:search / wx:add 会反复扫描同一批缓存包，避免每次重新解密解包。
+const mainParseCache = new Map();
+const MAIN_CACHE_LIMIT = 160;
+
+function parsePackageCached(file, appid) {
+  let stats;
+  try {
+    stats = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  const key = `${file}|${stats.size}|${stats.mtimeMs}|${appid || ''}`;
+  const hit = mainParseCache.get(key);
+  if (hit) return hit;
+  let value = null;
+  try {
+    const parsed = parseWxapkg(fs.readFileSync(file), { appid });
+    let config = {};
+    try {
+      const raw = readWxapkgEntry(parsed, 'app-config.json');
+      if (raw) config = JSON.parse(raw.toString('utf8'));
+    } catch { config = {}; }
+    value = {
+      names: parsed.files.map((f) => f.name),
+      fileCount: parsed.files.length,
+      encrypted: parsed.encrypted,
+      config,
+      mtimeMs: stats.mtimeMs,
+    };
+  } catch {
+    value = null;
+  }
+  if (mainParseCache.size >= MAIN_CACHE_LIMIT) mainParseCache.clear();
+  mainParseCache.set(key, value);
+  return value;
+}
+
 /** 解析某个版本目录下的小游戏信息；不是小游戏（没有 game.js）返回 null。 */
 function inspectVersionDir(versionDir, extra = {}) {
   const files = listWxapkgFiles(versionDir);
   if (files.length === 0) return null;
-  const main = files[0];
-  let parsed;
-  let stats;
-  try {
-    stats = fs.statSync(main.file);
-    parsed = parseWxapkg(fs.readFileSync(main.file), { appid: extra.appid });
-  } catch {
-    return null;
+  // 主包一般是排序后的第一个；个别游戏根目录 game.js 放在别的包里，再顺序找一遍。
+  let main = null;
+  let parsed = null;
+  for (const f of files) {
+    const info = parsePackageCached(f.file, extra.appid);
+    if (!info) continue;
+    if (info.names.includes('game.js')) { main = f; parsed = info; break; }
+    if (!main && !parsed) { main = f; parsed = info; }
   }
-  const hasGame = parsed.files.some((f) => f.name === 'game.js');
-  if (!hasGame) return { isGame: false };
-  let config = {};
-  try {
-    const raw = readWxapkgEntry(parsed, 'app-config.json');
-    if (raw) config = JSON.parse(raw.toString('utf8'));
-  } catch {
-    config = {};
-  }
+  if (!parsed) return null;
+  if (!parsed.names.includes('game.js')) return { isGame: false };
+  const config = parsed.config || {};
   let totalSize = 0;
   const pkgFiles = [];
   for (const f of files) {
@@ -219,18 +302,23 @@ function inspectVersionDir(versionDir, extra = {}) {
       pkgFiles.push(f.file);
     } catch { /* ignore */ }
   }
+  // 把主包挪到 pkgFiles 第一位，安装时先解主包
+  if (main && pkgFiles[0] !== main.file) {
+    const idx = pkgFiles.indexOf(main.file);
+    if (idx > 0) { pkgFiles.splice(idx, 1); pkgFiles.unshift(main.file); }
+  }
   return {
     isGame: true,
     appid: extra.appid,
     version: extra.version,
-    engine: detectEngine(config.gamePlugins || config.plugins, parsed.files),
+    engine: detectEngine(config.gamePlugins || config.plugins, parsed.names.map((name) => ({ name }))),
     orientation: config.deviceOrientation === 'landscape' ? 'landscape' : 'portrait',
     subPackages: Array.isArray(config.subPackages) ? config.subPackages.map((s) => s.name || s.root || '').filter(Boolean) : [],
     gamePlugins: config.gamePlugins || config.plugins || {},
     pkgFiles,
-    fileCount: parsed.files.length,
+    fileCount: parsed.fileCount,
     size: totalSize,
-    mtimeMs: (stats && stats.mtimeMs) || 0,
+    mtimeMs: parsed.mtimeMs || 0,
     encrypted: parsed.encrypted,
   };
 }
@@ -273,18 +361,22 @@ function dirSize(dir, limit = 400 * 1024 * 1024) {
   return total;
 }
 
-/** 找到微信为该小游戏保存的运行数据目录（Applet/<hash>/<appid>/usr，里面有 gamecaches 远程资源缓存）。 */
+/**
+ * 找到微信为该小游戏保存的运行数据目录（里面有 gamecaches / __GAME_FILE_CACHE 等远程资源缓存）。
+ * 微信 4.x：<根>/local/<appid>/usr
+ * 旧版：<根>/Applet/<hash>/<appid>/usr
+ */
 function findAppletUsrDir(root, appid) {
-  const appletDir = path.join(root, 'Applet');
   let best = '';
   let bestSize = -1;
-  let hashes = [];
-  try { hashes = fs.readdirSync(appletDir).filter((n) => n !== 'shared'); } catch { return ''; }
-  for (const hash of hashes) {
-    const usr = path.join(appletDir, hash, appid, 'usr');
-    try {
-      if (!fs.statSync(usr).isDirectory()) continue;
-    } catch { continue; }
+  const candidates = [path.join(root, 'local', appid, 'usr')];
+  const appletDir = path.join(root, 'Applet');
+  try {
+    const hashes = fs.readdirSync(appletDir).filter((n) => n !== 'shared');
+    for (const hash of hashes) candidates.push(path.join(appletDir, hash, appid, 'usr'));
+  } catch { /* ignore */ }
+  for (const usr of candidates) {
+    if (!isDir(usr)) continue;
     const size = dirSize(usr, 200 * 1024 * 1024);
     if (size > bestSize) { bestSize = size; best = usr; }
   }
@@ -362,6 +454,104 @@ function scanLocalGames(options = {}) {
     }
   }
   return { games, roots, miniPrograms: totalMiniPrograms, scannedAt: new Date().toISOString() };
+}
+
+// ---------------------------------------------------------------------------
+// 微信官方小游戏资料（免登录）：名称 / 图标 / 横竖屏
+// GET https://game.weixin.qq.com/cgi-bin/gamecenterpcwap/getpcappinfo?appid=<appid>
+// ---------------------------------------------------------------------------
+const APPINFO_URL = 'https://game.weixin.qq.com/cgi-bin/gamecenterpcwap/getpcappinfo?appid=';
+const APPINFO_TTL = 7 * 24 * 3600 * 1000;
+const APPINFO_FAIL_TTL = 3600 * 1000;
+
+function appInfoCachePath(dataDir) {
+  return dataDir ? path.join(dataDir, 'wxappinfo-cache.json') : '';
+}
+
+function loadAppInfoCache(dataDir) {
+  const file = appInfoCachePath(dataDir);
+  if (!file) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAppInfoCache(dataDir, cache) {
+  const file = appInfoCachePath(dataDir);
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(cache, null, 2), 'utf8');
+  } catch { /* 缓存写不进去不影响结果 */ }
+}
+
+function appInfoFromPayload(payload) {
+  if (!payload || payload.errcode !== 0 || !payload.data) return null;
+  const info = payload.data;
+  const app = info.app_info || {};
+  const name = String(app.app_name || '').trim();
+  if (!name) return null;
+  return {
+    appid: String(info.appid || '').toLowerCase(),
+    app_name: name,
+    app_icon: String(app.app_icon || '').trim(),
+    desc: String(app.app_desc || app.desc || info.desc || '').trim(),
+    orientation: info.device_orientation === 'landscape' ? 'landscape' : info.device_orientation === 'portrait' ? 'portrait' : '',
+    updatedAt: Date.now(),
+  };
+}
+
+async function fetchAppInfo(appid, http, options = {}) {
+  const got = await http.request(APPINFO_URL + encodeURIComponent(appid), {
+    timeout: options.timeout || 8000,
+    maxBytes: 512 * 1024,
+  });
+  const text = got.buffer.toString('utf8');
+  return appInfoFromPayload(JSON.parse(text));
+}
+
+/**
+ * 用微信官方资料接口补全本机扫描结果里的真实游戏名/图标/横竖屏（匿名接口，不需要登录）。
+ * 结果缓存到 <dataDir>/wxappinfo-cache.json，7 天内不再重复请求；失败 1 小时后才重试。
+ */
+async function enrichLocalGames(games, options = {}) {
+  const { dataDir, http, concurrency = 4 } = options;
+  if (!Array.isArray(games) || !http || typeof http.request !== 'function') return games;
+  const cache = loadAppInfoCache(dataDir);
+  const now = Date.now();
+  const queued = games.filter((g) => {
+    if (!g || !g.appid) return false;
+    const c = cache[g.appid];
+    if (!c) return true;
+    if (c.app_name) return now - (c.updatedAt || 0) > APPINFO_TTL;
+    return now - (c.failAt || 0) > APPINFO_FAIL_TTL;
+  }).slice(0, 40);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < queued.length) {
+      const g = queued[cursor++];
+      try {
+        const info = await fetchAppInfo(g.appid, http, { timeout: options.timeout || 8000 });
+        if (info) cache[g.appid] = info;
+        else cache[g.appid] = { ...(cache[g.appid] || {}), appid: g.appid, updatedAt: now, failAt: now };
+      } catch {
+        cache[g.appid] = { ...(cache[g.appid] || {}), appid: g.appid, updatedAt: now, failAt: now };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, queued.length || 1)) }, () => worker()));
+  if (queued.length) saveAppInfoCache(dataDir, cache);
+  for (const g of games) {
+    const info = g && cache[g.appid];
+    if (!info) continue;
+    if (info.app_name) { g.name = info.app_name; g.named = true; }
+    if (info.app_icon && !g.icon) g.icon = info.app_icon;
+    if (info.orientation) g.orientation = info.orientation;
+  }
+  return games;
 }
 
 // ---------------------------------------------------------------------------
@@ -509,7 +699,7 @@ function installLocalGame({ store, catalog, item }) {
     orientation: config.deviceOrientation === 'landscape' ? 'landscape' : (item.orientation || 'portrait'),
     subPackages: Array.isArray(config.subPackages) ? config.subPackages.map((s) => s.name || s.root || '').filter(Boolean) : [],
     size: (total || item.size) + usrSize,
-    cover: entry.icon || '',
+    cover: /^https?:/i.test(item.icon || '') ? item.icon : (entry.icon || ''),
     providers,
     copiedPlugins: copied,
     origin: '',
@@ -651,8 +841,13 @@ module.exports = {
   loadBundledCatalog,
   wechatCacheRoots,
   existingWechatRoots,
+  expandGlob,
   scanLocalGames,
   inspectVersionDir,
+  fetchAppInfo,
+  enrichLocalGames,
+  loadAppInfoCache,
+  saveAppInfoCache,
   findPluginPackages,
   installLocalGame,
   installMirrorPackage,

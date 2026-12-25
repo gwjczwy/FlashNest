@@ -18,6 +18,7 @@ const { captureH5 } = require('./lib/h5');
 const { resolveExecutable } = require('./lib/runtime');
 const { AppError, toPublicError } = require('./lib/errors');
 const wxgame = require('./lib/wxgame');
+const wxsearch = require('./lib/wxsearch');
 
 const APP_NAME = 'FlashNest';
 app.setName(APP_NAME);
@@ -48,9 +49,13 @@ function wxInstalledMap() {
   return map;
 }
 
-function wxLocalScan() {
+async function wxLocalScan() {
   const catalog = wxCatalog();
   const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+  // 用微信官方匿名资料接口补全真实游戏名 / 图标 / 横竖屏（失败不影响扫描）
+  try {
+    await wxgame.enrichLocalGames(scan.games, { dataDir: store.dataDir, http });
+  } catch { /* ignore */ }
   const installed = wxInstalledMap();
   return {
     ...scan,
@@ -372,16 +377,27 @@ function registerIpc() {
     return {};
   });
 
-  // ---- 微信小游戏：本机扫描 / 添加 / 免登录搜索 / 公开镜像下载 ----
+  // ---- 微信小游戏：本机扫描 / 添加 / 微信官方接口搜索 / 微信客户端下载 ----
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  function wxStatusFor(appid, ctx) {
+    const id = wxgame.wxIdFor(appid);
+    const installed = (ctx.games || []).find((g) => g && g.kind === 'wxgame' && (g.id === id || g.appid === appid));
+    if (installed) return { status: 'installed', installedId: installed.id };
+    const local = ctx.localByAppid && ctx.localByAppid.get(appid);
+    if (local) return { status: 'local', localVersion: local.version, localIcon: local.icon || '' };
+    return { status: 'remote' };
+  }
+
   wrapHandler('wx:scan', async () => {
-    const scan = wxLocalScan();
+    const scan = await wxLocalScan();
     return { ...scan, wxInstalled: Array.from(wxInstalledMap().keys()) };
   });
 
   wrapHandler('wx:add', async ({ appid }) => {
     if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
     const catalog = wxCatalog();
-    const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+    const scan = await wxLocalScan();
     const item = scan.games.find((g) => g.appid === appid);
     if (!item) throw new AppError('NOT_FOUND', '本机微信缓存里找不到这个小游戏，可能已被清理，请重新扫描');
     const result = wxgame.installLocalGame({ store, catalog, item });
@@ -389,30 +405,77 @@ function registerIpc() {
   });
 
   wrapHandler('wx:search', async ({ query }) => {
+    const q = String(query || '').trim();
     const catalog = wxCatalog();
-    const scan = wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+    const scan = await wxLocalScan();
     const localByAppid = new Map(scan.games.map((g) => [g.appid, g]));
-    const result = wxgame.searchWxGames(query || '', {
-      catalog,
-      localByAppid,
-      games: store.getGames(),
-    });
-    return result;
+    const ctx = { games: store.getGames(), localByAppid };
+    if (!q) return { query: '', total: 0, results: [], source: 'wechat' };
+    try {
+      // 微信游戏中心官方接口实时搜索（先匿名；接口要求登录时才用本机微信会话，已限频）
+      const remote = await wxsearch.searchGames(q, { http, dataDir: store.dataDir, limit: 15 });
+      const results = remote.results.map((r) => {
+        const st = wxStatusFor(r.appid, ctx);
+        return {
+          ...r,
+          ...st,
+          icon: (st.status !== 'remote' && st.localIcon) || r.icon || '',
+          appid: r.appid,
+        };
+      });
+      return { query: q, total: results.length, results, source: 'wechat', anonymous: !!remote.anonymous };
+    } catch (error) {
+      // 搜索会话不可用时回退到本机/内置目录，并说明原因
+      const fallback = wxgame.searchWxGames(q, { catalog, localByAppid, games: ctx.games });
+      return {
+        ...fallback,
+        source: 'fallback',
+        fallbackReason: (error && error.message) || '微信搜索暂不可用',
+        fallbackCode: (error && error.code) || '',
+      };
+    }
   });
 
   wrapHandler('wx:download', async ({ appid }) => {
-    if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
+    if (typeof appid !== 'string' || !/^wx[0-9a-f]{16}$/i.test(appid)) {
+      throw new AppError('INVALID_INPUT', '缺少正确的小游戏 appid');
+    }
     const catalog = wxCatalog();
-    const entry = catalog.get(appid);
-    if (!entry) throw new AppError('NOT_FOUND', '目录里没有这个小游戏');
-    if (!entry.pkgUrl) throw new AppError('NOT_AVAILABLE', '这个小游戏暂时没有免登录的公开下载源');
     const existing = wxgame.findExistingGame(store, appid);
-    if (existing) return { game: existing, duplicate: true, state: currentState() };
-    const got = await http.fetchBinary(entry.pkgUrl, { timeout: 120000, maxBytes: 100 * 1024 * 1024 });
-    if (!got || !got.buffer || !got.buffer.length) throw new AppError('DOWNLOAD_FAILED', '下载小游戏包失败，请检查网络后重试');
-    const result = wxgame.installMirrorPackage({ store, catalog, entry, pkgBuffer: got.buffer, version: 'mirror' });
+    if (existing && fs.existsSync(path.join(store.gameDir(existing.id), 'wx', 'game.js'))) {
+      return { game: existing, duplicate: true, state: currentState() };
+    }
+    const scanOnce = () => wxgame.scanLocalGames({ catalog, dataDir: store.dataDir });
+    let item = scanOnce().games.find((g) => g.appid === appid);
+    if (!item) {
+      // 通过微信官方 URL 协议让本机微信打开一次该小游戏（和用户手动在微信里点开一样），
+      // 微信会自行把代码包下载到 radium 缓存；只触发一次，不自动重试。
+      const launchUrl = wxsearch.buildLaunchUrl(appid);
+      try {
+        await shell.openExternal(launchUrl);
+      } catch {
+        throw new AppError('WX_LAUNCH_FAILED', '无法调起本机微信，请确认已安装并登录微信');
+      }
+      const deadline = Date.now() + 28000;
+      while (Date.now() < deadline) {
+        await sleep(1200);
+        const again = scanOnce();
+        item = again.games.find((g) => g.appid === appid);
+        if (item) break;
+      }
+    }
+    if (!item) {
+      throw new AppError('WX_DOWNLOAD_TIMEOUT', '微信没有返回这个游戏的安装包（可能该游戏已下架、电脑端不支持，或微信未登录）。可以先在微信里打开一次这个游戏，再回来一键扫描');
+    }
+    // 用微信官方资料接口补全名称 / 图标后再入库
     try {
-      await wxgame.downloadEntryCover({ store, http, game: result.game, entry });
+      await wxgame.enrichLocalGames([item], { dataDir: store.dataDir, http });
+    } catch { /* ignore */ }
+    const entry = catalog.get(appid) || {};
+    const result = wxgame.installLocalGame({ store, catalog: new Map([[appid, { ...entry, appid }]]), item });
+    try {
+      const iconUrl = /^https?:/i.test(item.icon || '') ? item.icon : (entry.icon || '');
+      await wxgame.downloadEntryCover({ store, http, game: result.game, entry: { icon: iconUrl }, fallbackIconFile: item.iconFile });
     } catch { /* 封面失败不影响游戏 */ }
     return { ...result, state: currentState() };
   });

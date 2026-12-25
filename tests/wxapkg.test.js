@@ -103,6 +103,37 @@ test('PC 加密包可脱敏还原，round-trip 一致', () => {
   assert.equal(readWxapkgEntry(parsed, 'game.js').toString('utf8'), 'x'.repeat(64));
 });
 
+test('PC 加密包头含 PKCS7 填充（微信 4.x）时目录表跨界仍能正确解析', () => {
+  // 构造一个目录表跨过 1024 字节边界的大包
+  const entries = [];
+  for (let i = 0; i < 40; i++) entries.push([`assets/some/long/path/file_${i}.json`, '{"i":' + i + '}']);
+  entries.push(['game.js', 'require("game.js");']);
+  entries.push(['app-config.json', JSON.stringify({ deviceOrientation: 'portrait', subPackages: [{ name: 'wasmcode', root: '/wasmcode/' }] })]);
+  const body = buildWxapkg(entries);
+  assert.ok(body.length > 1400);
+  const appid = 'wx7eff530bd5794fc3';
+  const pad = 7;
+  const prefixLen = 1024 - pad;
+  const prefix = body.subarray(0, prefixLen);
+  const paddedHead = Buffer.concat([prefix, Buffer.alloc(pad, pad)]);
+  assert.equal(paddedHead.length, 1024);
+  const key = crypto.pbkdf2Sync(appid, 'saltiest', 1000, 32, 'sha1');
+  const cipher = crypto.createCipheriv('aes-256-cbc', key, Buffer.from('the iv: 16 bytes', 'latin1'));
+  cipher.setAutoPadding(false);
+  const encHead = Buffer.concat([cipher.update(paddedHead), cipher.final()]);
+  const rest = Buffer.from(body.subarray(prefixLen));
+  const xorKey = appid.charCodeAt(appid.length - 2) & 0xff;
+  for (let i = 0; i < rest.length; i++) rest[i] ^= xorKey;
+  const enc = Buffer.concat([Buffer.from('V1MMWX', 'ascii'), encHead, rest]);
+  const parsed = parseWxapkg(enc, { appid });
+  assert.equal(parsed.encrypted, true);
+  assert.equal(parsed.files.length, entries.length);
+  assert.equal(readWxapkgEntry(parsed, 'game.js').toString('utf8'), 'require("game.js");');
+  assert.equal(readWxapkgEntry(parsed, 'assets/some/long/path/file_39.json').toString('utf8'), '{"i":39}');
+  const dec = decryptPcWxapkg(enc, appid);
+  assert.equal(dec.equals(body), true);
+});
+
 test('非法包会给出明确错误', () => {
   assert.throws(() => parseWxapkg(Buffer.from('not a wxapkg')), /wxapkg/);
   assert.throws(() => parseWxapkg(Buffer.from('short')), /wxapkg/);

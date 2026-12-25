@@ -1820,6 +1820,13 @@ input, textarea { user-select: text; }
 }
 .wx-tag.ok { background: var(--green-soft); color: #148743; }
 .wx-tag.blue { background: #e8f1fc; color: #2d6fbf; }
+.wx-tag.cat { background: #f2f5f2; color: #6b8073; font-weight: 600; }
+.wx-name mark, .wx-desc mark {
+  background: #fff1bf;
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 3px;
+}
 
 .wx-row-actions { flex-shrink: 0; display: flex; align-items: center; gap: 6px; }
 .wx-action-btn {
@@ -1881,6 +1888,7 @@ input, textarea { user-select: text; }
   font-size: 11.5px;
 }
 .wx-note .spinner.sm { width: 12px; height: 12px; border-width: 2px; }
+.wx-note.warn { background: #fff6e5; color: #8a5a12; align-items: flex-start; line-height: 1.5; }
 
 @media (max-width: 1120px) {
   .wx-layout { grid-template-columns: 1fr; }
