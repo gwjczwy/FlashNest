@@ -2325,6 +2325,10 @@
           }
           if (status === 'waiting') {
             setStatus('等待扫码…（扫码并在手机上确认后会自动跳转下载）');
+          } else if (status === 'scanned') {
+            setStatus('已扫码，请在手机上点「确认登录」…');
+          } else if (status === 'finalizing') {
+            setStatus('已确认，正在建立登录凭证…');
           } else if (status === 'expired' || status === 'cancelled') {
             setStatus('二维码已过期或被取消，请点「刷新二维码」重新扫码');
             return; // 保留弹窗与刷新按钮，不结束整个下载流程

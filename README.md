@@ -185,7 +185,7 @@ Flash 已停止分发，现代浏览器也不再自带 Flash 插件，所以「�
 
 - **本机微信缓存**：点「一键扫描本地微信小游戏」后，会扫描 `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/radium/users/*/applet`（微信 4.x macOS 实测目录）、`radium/Applet`（macOS 旧版）、`~/.wxapplet`（3.x）、`%APPDATA%/Tencent/xwechat/radium/users/*/applet` 等常见位置，查找 `packages/<appid>/<版本>/*.wxapkg`，只保留主包（`__WITHOUT_MULTI_PLUGINCODE__.wxapkg` / `__APP__.wxapkg`）含 `game.js` 的小游戏并跳过普通小程序；游戏名与图标通过免认证的 `gamecenterpcwap/getpcappinfo` 接口补全并缓存 7 天。每项显示图标、版本、引擎（Cocos / Laya / Egret / 原生）、占用大小与缓存说明，点「添加到本地」后把主包与全部分包解包到 `games/wx_<appid>/wx/`，同时带上引擎插件与微信已缓存的运行数据（`wxdata/usr/gamecaches` / `__GAME_FILE_CACHE` 等），之后在本地游戏库直接离线启动。对 PC 端加密包（`V1MMWX` 开头）会按 appid 解密（含 PKCS7 填充处理），包内路径会做越界过滤。
 - **搜索微信小游戏**：输入关键词后**按回车（Enter）才会发起搜索**，输入过程中只显示「按回车搜索」提示、不自动发请求（中文输入法选词时的回车也不会误触发），避免边输边搜被限频、排队卡顿。搜索直接调用微信游戏中心 H5 使用的官方接口 `POST /cgi-bin/gamecenterpcwap/getpcverticalsearch`（`search_type=2` 小游戏，参数 `search_key / parent_id / search_ctx / limit / search_type`），返回结构与微信一致：`block_list[].wxag_list.game_list[]` 里的 `app_info.base`（`appid / appname / icon_url / game_type_main_name / game_type_sub_name`）和 `app_info.detail`（`brief_intro` 简介），列表样式为左侧圆角图标、右侧游戏名（关键词高亮）、简介、分类标签，右端视状态显示「打开 / 添加到本地 / 下载」。实测匿名请求该搜索接口会返回 `{"errcode":40001,"errmsg":"invalid credential"}`，所以程序不再做匿名探测，**直接带本机微信客户端自己的会话参数请求**（只从本机微信 webview 缓存读取，不输入账号密码、不上传凭据），并严格限频（最短间隔 1.8 秒、每分钟最多 10 次、无后台轮询）。若本机没有可用会话会明确提示先在电脑微信里打开任意小游戏。
-- **软件内直接下载（免开微信）**：搜索结果点「下载」（或点整条游戏条目）后，优先由内置的原生下载组件 `wx-dump`（开源项目 `wxapkg-cli` 的 `vendor/wx-dump`，Rust，MIT，打包在应用 `Resources/bin/wx-dump`，开发时也可用环境变量 `FLASHNEST_WXDUMP_BIN` 指定）完成：首次使用会在窗口内弹出二维码，用手机微信扫码并在手机上确认登录。**登录由单个长连接进程 `wx-dump login --wait 240 --qr-out <png> --no-terminal` 一次完成**（二维码生成、设备订阅、扫码确认与登录态交换必须在同一条设备连接上完成，旧版拆成多个 `get-qr`/`check-qr` 进程会导致扫码后确认交换失败、窗口不跳转）。登录成功后账号凭证持久化保存在本机数据目录 `wx-dump/`（`account.json` 与 `accounts/`）——**之后下载任何小游戏、补齐缺失分包都会直接复用这份登录态，不再弹二维码，也不用打开电脑微信客户端**（凭证过期时才重新弹码；弹窗里可点「刷新二维码」，刷新/取消/关窗都会终止旧的登录子进程，不残留连接）。下载按 AppID 调 `download <appid> -o <数据目录>/wx-downloads/<appid> --concurrency 4 --resume` 拉取主包与全部分包，再用内置 `wxapkg.js` 解密/解包入库（支持 PC 端 `V1MMWX` 加密包）；下载过程中显示进度弹窗，**完成后自动切到微信「本地游戏」标签并直接打开游戏**。若组件不可用或平台下载失败，仍保留原兜底：Windows 走微信游戏中心启动协议 `WechatGameCenter://launch?appid=<appid>`；macOS 把微信切到前台并引导在微信里打开一次该游戏后自动从本机缓存导入。注：电脑微信客户端本身的登录态与微信开放平台包下载接口的凭证体系不同（前者是客户端私有长连协议，后者需要 App Store 小程序会话 `ManualAuth`），无法直接拿桌面客户端权限拉包，因此首次扫码一次不可避免，但一次扫码后长期复用。
+- **软件内直接下载（免开微信）**：搜索结果点「下载」（或点整条游戏条目）后，优先由内置的原生下载组件 `wx-dump`（开源项目 `wxapkg-cli` 的 `vendor/wx-dump`，Rust，MIT，打包在应用 `Resources/bin/wx-dump`，开发时也可用环境变量 `FLASHNEST_WXDUMP_BIN` 指定）完成：首次使用会在窗口内弹出二维码，用手机微信扫码并在手机上确认登录。**登录走 wx-dump 官方验证过的「真实浏览器 OAuth 传输 + Rust 换票入库」路径**（`src/main/lib/wxqrlogin.js` + 随包分发的 Rust 组件 `wx-login-helper`，源码与一键编译脚本见 `scripts/wx-dump-helper/wx-login-helper.rs`、`npm run prepare:wx-dump`）：先由独立 OLA 身份与原生 WSS 设备订阅（`wx-login-helper device`）保持长连接心跳，同时在隐藏的真实 Chromium `BrowserWindow`（全新内存会话分区）里取得官方 `yybClient-id`、写入 `guid`/`qimei36` 身份 Cookie，并在无业务脚本的静态页面上加载官方 OAuth iframe 展示二维码（避开应用宝首页 SPA 自跳错误页把二维码 iframe 销毁导致长轮询 `ERR_ABORTED` 的坑）。手机确认后浏览器拿到 `accesstoken`/`openid` Cookie，再由 `wx-login-helper finalize` 完成 `check_login → login_buffer → ManualAuth → fresh launch_buffer` 并把在线账号原子写入 `wx-dump` 账号库。纯 Rust HTTP 扫码换票会被平台以 `403 / -107 / RC_NO_AUTH_ERR` 拒绝（上游 `docs/login-repair.md` 明确记载），是此前“扫码后失败/不跳转”的根因，已不再作为主路径。登录成功后账号凭证持久化保存在本机数据目录 `wx-dump/`（`account.json` 与 `accounts/`）——**之后下载任何小游戏、补齐缺失分包都会直接复用这份登录态，不再弹二维码，也不用打开电脑微信客户端**（凭证过期时才重新弹码；弹窗里可点「刷新二维码」，刷新/取消/关窗都会终止旧的登录子进程，不残留连接）。下载按 AppID 调 `download <appid> -o <数据目录>/wx-downloads/<appid> --concurrency 4 --resume` 拉取主包与全部分包，再用内置 `wxapkg.js` 解密/解包入库（支持 PC 端 `V1MMWX` 加密包）；下载过程中显示进度弹窗，**完成后自动切到微信「本地游戏」标签并直接打开游戏**。若组件不可用或平台下载失败，仍保留原兜底：Windows 走微信游戏中心启动协议 `WechatGameCenter://launch?appid=<appid>`；macOS 把微信切到前台并引导在微信里打开一次该游戏后自动从本机缓存导入。注：电脑微信客户端本身的登录态与微信开放平台包下载接口的凭证体系不同（前者是客户端私有长连协议，后者需要 App Store 小程序会话 `ManualAuth`），无法直接拿桌面客户端权限拉包，因此首次扫码一次不可避免，但一次扫码后长期复用。
 - **防黑屏/卡加载：启动前自动补齐分包**：本机微信缓存常常只下载了主包（`__WITHOUT_MULTI_PLUGINCODE__.wxapkg` / `__APP__.wxapkg`），`app-config.json` 里声明的 `wasmcode` / `cocos-js` / 资源分包等实际不存在，Unity / Cocos 小游戏就会黑屏或卡在加载进度条。启动小游戏前会检查 `subPackages` 对应目录是否齐全，缺失且已用 `wx-dump` 扫码登录过时，自动从微信平台下载完整包并解包补齐到现有游戏目录（未登录时保持原样启动，不阻塞）。
 - **运行与去广告**：播放窗加载本地 `wxgame` 运行时（`src/vendor/wxgame/shim.js` + `runtime.js`），兼容 `define / require / requirePlugin / wx.loadSubpackage` 分包加载与 `wxfile://usr` 虚拟文件系统（优先读取导入的微信 `gamecaches` 缓存，避免依赖已失效的远程资源）。对 Unity 类小游戏额外提供 `WXWebAssembly`、`pluginEnv` 注入、引擎插件 `requirePlugin` 按需加载、`Content-Encoding: br` 自动解压（`.wasm.br` / 数据包）以及 `/wxgame-usr-sizes` 真实文件大小表，保证 Unity 小游戏保存到本地后也能正常出画面。广告相关接口全部空实现：`createRewardedVideoAd` / `createIncentiveVideoAd` / `createVideoAd` 的 `show()` 会立即以 `isEnded: true` 回调 `onClose`，也就是「看广告领奖励」的奖励直接发放、不播放广告；Banner / 插屏 / 格子 / 自定义广告都是空实现，主进程还会在网络层拦截常见微信广告域名。调试可设 `FLASHNEST_WX_DEBUG=1` 查看页面控制台日志。
 - **离线运行时增强（解决黑屏、缩短加载、保留存档）**：
@@ -290,7 +290,7 @@ FlashNest/
 
 ## 软件内下载组件 wx-dump
 
-「软件内下载」依赖开源 Rust 工具 `wx-dump`（`weiguanght/wxapkg-cli` 的 `vendor/wx-dump`，MIT）。仓库不包含体积较大的第三方源码与编译产物（见 `.gitignore` 的 `third_party/`），本地开发时按下面步骤准备；打包后的应用会把二进制放到 `Contents/Resources/bin/wx-dump`：
+「软件内下载」依赖开源 Rust 工具 `wx-dump`（`weiguanght/wxapkg-cli` 的 `vendor/wx-dump`，MIT）。仓库不包含体积较大的第三方源码与编译产物（见 `.gitignore` 的 `third_party/`），本地开发时按下面步骤准备；打包后的应用会把二进制放到 `Contents/Resources/bin/wx-dump` 与 `Contents/Resources/bin/wx-login-helper`（可用一键脚本 `npm run prepare:wx-dump` 自动打补丁并编译两个二进制）：
 
 ```bash
 mkdir -p third_party && cd third_party
@@ -298,7 +298,8 @@ git clone https://github.com/weiguanght/wxapkg-cli.git
 cd wxapkg-cli/vendor/wx-dump
 rustup update stable   # 需要 rustc >= 1.88
 cargo build --release -p wx-dump-cli --locked
-# 产物：target/release/wx-dump（FlashNest 开发时自动从这里查找，也可用 FLASHNEST_WXDUMP_BIN 指定）
+# 再回到 FlashNest 仓库根目录执行 npm run prepare:wx-dump，编译扫码辅助组件 wx-login-helper
+# 产物：target/release/wx-dump 与 target/release/wx-login-helper（也可用 FLASHNEST_WXDUMP_BIN / FLASHNEST_WX_LOGIN_HELPER 指定）
 ```
 
 其它参考仓库（`StartWithAGun`、`wx-minigame-reverse`、`wedecode`、`weapp-container`）同样放在 `third_party/` 下仅作离线运行时与解包工具链参考。
@@ -306,7 +307,7 @@ cargo build --release -p wx-dump-cli --locked
 ## 开发与测试
 
 ```bash
-npm test            # 单元测试（含 keyjoy 方向键状态机、wxremote 单进程扫码登录、wxmock SF SDK 假后端、wxtouch 触摸协议等，共 90 个用例）
+npm test            # 单元测试（含 keyjoy 方向键状态机、wxqrlogin 浏览器扫码登录与 wxremote 扫码组件、wxmock SF SDK 假后端、wxtouch 触摸协议等，共 93 个用例）
 npm run test:e2e    # 端到端：启动真实窗口，解析并保存 4399 17826 + 在线嗅探 7k7k 27253（需要联网）
 npm run icons       # 重新生成图标（sharp + png-to-ico + macOS iconutil）
 npm run screenshots # 重新生成 docs/screenshots 下的界面截图（需要联网）

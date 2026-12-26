@@ -21,6 +21,7 @@ const { AppError, toPublicError } = require('./lib/errors');
 const wxgame = require('./lib/wxgame');
 const wxsearch = require('./lib/wxsearch');
 const wxremote = require('./lib/wxremote');
+const wxqrlogin = require('./lib/wxqrlogin');
 const { registerWxTouchIpc } = require('./lib/wxtouch');
 
 const APP_NAME = 'FlashNest';
@@ -511,7 +512,10 @@ function registerIpc() {
       return { loggedIn: true, account: status.account || null };
     }
     cancelAllWxLogins();
-    const handle = await wxremote.startQrLogin({ dataDir: store.dataDir, waitSec: 240 });
+    // 优先走已验证的真实浏览器 OAuth 扫码 + Rust 换票入库路径；仅在缺辅助组件时退回纯 Rust 扫码
+    const handle = wxqrlogin.resolveHelperBin()
+      ? await wxqrlogin.startBrowserQrLogin({ dataDir: store.dataDir, waitSec: 240 })
+      : await wxremote.startQrLogin({ dataDir: store.dataDir, waitSec: 240 });
     const gen = ++wxLoginSeq;
     const rec = { gen, handle, outcome: null };
     wxLoginSessions.set(gen, rec);
@@ -526,7 +530,9 @@ function registerIpc() {
   wrapHandler('wx:remoteLoginPoll', async ({ gen }) => {
     const rec = wxLoginSessions.get(Number(gen) || 0);
     if (!rec) return { status: 'idle' };
-    return rec.outcome || { status: 'waiting' };
+    if (rec.outcome) return rec.outcome;
+    const progress = (rec.handle && rec.handle.state && rec.handle.state.progress) || 'waiting';
+    return { status: progress };
   });
 
   wrapHandler('wx:remoteLoginCancel', async ({ gen }) => {
