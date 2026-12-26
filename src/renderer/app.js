@@ -1090,40 +1090,70 @@
     if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
   }
 
-  function openDeleteModal(gameId) {
+  // 删除两段确认：第一次点删除按钮变红，再点一次才执行；点别处 / Esc / 切页即恢复
+  const pendingDelete = { key: null, btn: null, timer: null };
+
+  function resetPendingDelete() {
+    if (pendingDelete.timer) clearTimeout(pendingDelete.timer);
+    pendingDelete.timer = null;
+    const btn = pendingDelete.btn;
+    if (btn) {
+      btn.classList.remove('confirming');
+      if (btn.dataset.prevTitle !== undefined) {
+        btn.title = btn.dataset.prevTitle;
+        delete btn.dataset.prevTitle;
+      }
+      if (btn.dataset.prevAria !== undefined) {
+        if (btn.dataset.prevAria) btn.setAttribute('aria-label', btn.dataset.prevAria);
+        else btn.removeAttribute('aria-label');
+        delete btn.dataset.prevAria;
+      }
+    }
+    pendingDelete.key = null;
+    pendingDelete.btn = null;
+  }
+
+  async function performDeleteGame(gameId, btn) {
     const game = state.games.find((g) => g.id === gameId);
-    if (!game) return;
-    openModal(`
-      <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
-      <div class="modal-body">
-        <span class="modal-kicker red">${icon('trash', 12)} 从本地库移除</span>
-        <div class="notice-art red">${icon('trash', 29)}</div>
-        <h2 class="modal-title">删除「${escapeHtml(game.title)}」？</h2>
-        <p class="modal-desc">游戏文件和封面会从本地库移除，并尽量移到系统回收站；需要的话可以再去在线页面重新保存。</p>
-        <div class="modal-actions">
-          <button class="btn btn-ghost" data-close type="button">先留着</button>
-          <button class="btn btn-danger" id="delete-confirm" type="button">${icon('trash')}删除游戏</button>
-        </div>
-      </div>`);
-    const btn = $('#delete-confirm');
-    if (btn) btn.addEventListener('click', async () => {
-      const restore = setButtonBusy(btn, '正在移除…');
+    btn.disabled = true;
+    btn.classList.add('busy');
+    try {
       const res = await api.removeGame(gameId);
       if (!res || !res.ok) {
         showToast((res && res.error && res.error.message) || '删除失败', 'error');
-        restore();
         return;
       }
       for (const k of Object.keys(state.sniffSaved || {})) {
         if (state.sniffSaved[k] && state.sniffSaved[k].gameId === gameId) delete state.sniffSaved[k];
       }
-      state.modalLocked = false;
-      closeModal();
       if (res.state) applyState(res.state);
       else await refreshState();
       if (state.page === 'online') renderSniffList();
-      showToast(res.trashed ? `已移除「${game.title}」，文件已放进回收站` : `已从本地库移除「${game.title}」`, 'success');
-    });
+      const title = (game && game.title) || '游戏';
+      showToast(res.trashed ? `已移除「${title}」，文件已放进回收站` : `已从本地库移除「${title}」`, 'success');
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+    }
+  }
+
+  function handleDeleteButton(btn, gameId) {
+    if (!btn || !gameId || btn.disabled) return;
+    const key = 'game:' + gameId;
+    if (pendingDelete.btn === btn && pendingDelete.key === key) {
+      resetPendingDelete();
+      performDeleteGame(gameId, btn);
+      return;
+    }
+    resetPendingDelete();
+    btn.dataset.prevTitle = btn.title || '';
+    btn.dataset.prevAria = btn.getAttribute('aria-label') || '';
+    btn.classList.add('confirming');
+    btn.title = '再次点击确认删除';
+    btn.setAttribute('aria-label', '再次点击确认删除');
+    pendingDelete.btn = btn;
+    pendingDelete.key = key;
+    pendingDelete.timer = setTimeout(resetPendingDelete, 8000);
   }
 
   async function handleLocalAction(action, id, el) {
@@ -1158,8 +1188,7 @@
       if (res && !res.ok) showToast((res.error && res.error.message) || '无法打开文件位置', 'error');
     } else if (action === 'delete' && game) {
       state.openMenuId = null;
-      renderLocalBody();
-      openDeleteModal(id);
+      handleDeleteButton(el, id);
     } else if (action === 'clear-filters') {
       state.localQuery = '';
       state.localCategory = '全部';
@@ -1915,7 +1944,7 @@
       const action = btn.dataset.action;
       if (action === 'save-sniff') await saveSniffedItem(btn.dataset.id);
       else if (action === 'open-saved') await playGame(btn.dataset.gameId);
-      else if (action === 'sniff-delete') openDeleteModal(btn.dataset.gameId);
+      else if (action === 'sniff-delete') handleDeleteButton(btn, btn.dataset.gameId);
     });
   }
 
@@ -2498,7 +2527,7 @@
     else if (action === 'add-local') wxAddFlow(el.dataset.appid, btn);
     else if (action === 'download') wxDownloadFlow(el.dataset.appid, btn);
     else if (action === 'play') playGame(el.dataset.id);
-    else if (action === 'delete') openDeleteModal(el.dataset.id);
+    else if (action === 'delete') handleDeleteButton(el, el.dataset.id);
     else if (action === 'remove-cache') wxRemoveCacheFlow(el.dataset.appid);
     else if (action === 'switch-cache') { state.wxTab = 'cache'; renderWx(); }
     else if (action === 'switch-local') { state.wxTab = 'local'; renderWx(); }
@@ -2822,15 +2851,17 @@
     bindSniffEvents();
     bindWxEvents();
 
-    // 全局：点击空白关闭卡片菜单、ESC 关闭弹窗
+    // 全局：点击空白关闭卡片菜单、取消删除二次确认，ESC 关闭弹窗/取消确认
     document.addEventListener('click', (e) => {
       if (state.openMenuId && !e.target.closest('.card-menu') && !e.target.closest('[data-action="menu"]')) {
         state.openMenuId = null;
         if (state.page === 'local') renderLocalBody();
       }
+      if (!e.target.closest('.entry-del-btn.confirming')) resetPendingDelete();
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        resetPendingDelete();
         if ($('#modal-root').firstElementChild) closeModal();
         else if (state.openMenuId) { state.openMenuId = null; if (state.page === 'local') renderLocalBody(); }
       }

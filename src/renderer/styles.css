@@ -2060,6 +2060,12 @@ input, textarea { user-select: text; }
 .entry-fav-btn:hover,
 .entry-fav-btn.active { color: #e0526b; background: #fff0f3; }
 .entry-del-btn:hover { color: #d43d3d; background: #fff0f0; }
+.entry-del-btn.confirming,
+.entry-del-btn.confirming:hover {
+  background: #d43d3d;
+  color: #fff;
+}
+.entry-del-btn.busy { opacity: 0.6; cursor: default; }
 .entry-del-btn:last-child { margin-left: 0; }
 .entry-row > .entry-del-btn:last-child { margin-left: 0; }
 .entry-right-hint {
