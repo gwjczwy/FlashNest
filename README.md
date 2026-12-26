@@ -307,7 +307,7 @@ cargo build --release -p wx-dump-cli --locked
 ## 开发与测试
 
 ```bash
-npm test            # 单元测试（含 keyjoy 方向键状态机、wxqrlogin 浏览器扫码登录与 wxremote 扫码组件、wxmock SF SDK 假后端、wxtouch 触摸协议等，共 95 个用例）
+npm test            # 单元测试（含 keyjoy 方向键状态机、wxqrlogin 浏览器扫码登录与 wxremote 扫码组件、wxmock SF SDK 假后端、wxtouch 触摸协议等，共 98 个用例）
 npm run test:e2e    # 端到端：启动真实窗口，解析并保存 4399 17826 + 在线嗅探 7k7k 27253（需要联网）
 npm run icons       # 重新生成图标（sharp + png-to-ico + macOS iconutil）
 npm run screenshots # 重新生成 docs/screenshots 下的界面截图（需要联网）

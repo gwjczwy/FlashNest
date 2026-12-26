@@ -19,6 +19,13 @@
   // 所有音频初始化报错。这里在游戏脚本执行前先保存原生构造器，供 createWebAudioContext 使用。
   const NativeAudioContext = W.AudioContext || W.webkitAudioContext;
   const NativeCreateElement = document.createElement.bind(document);
+  const NativeGetElementById = document.getElementById ? document.getElementById.bind(document) : null;
+  // web-adapter 会把 document 换成虚拟 DOM；提前保存真实舞台节点，
+  // 避免运行时 appendChild 真实 <video>/<canvas> 到虚拟节点抛错或坐标换算失真
+  const NativeStage = (NativeGetElementById && NativeGetElementById('wx-stage')) || document.body;
+  function realStage() {
+    return NativeStage || (NativeGetElementById && NativeGetElementById('wx-stage')) || document.body;
+  }
   const NativeFetch = typeof W.fetch === 'function' ? W.fetch.bind(W) : null;
   // 提前保存原生 Image 的 src 读写器：个别引擎（Laya 3D 等）会把全局 HTMLImageElement 换成自己的类，
   // 运行时如果再去读全局 HTMLImageElement.prototype 就拿不到原生访问器了
@@ -89,7 +96,19 @@
     let s = String(p);
     if (!s) return s;
     if (/^(https?:|data:|blob:|about:)/i.test(s)) return s;
-    if (/^wxfile:\/\//i.test(s)) return fs.getBlobUrl(s) || s;
+    if (/^wxfile:\/+/i.test(s)) {
+      const blobUrl = fs.getBlobUrl(s);
+      if (blobUrl) return blobUrl;
+      // 不在内存虚拟 FS 里的 usr 文件（如微信缓存导入的 gamecaches 图片）：走本地服务 HTTP 地址，
+      // 否则浏览器会把 wxfile: 当作未知协议、且违反壳页 CSP 的 img-src 限制而拒绝加载
+      const m = /^wxfile:\/+usr\/(.*)$/i.exec(s);
+      if (m) {
+        const id = CFG.id || String(GAME_ROOT || '').replace(/^\/wxgame\//, '');
+        const rel = m[1].split('/').map((seg) => encodeURIComponent(seg)).join('/');
+        return '/wxgame-usr/' + encodeURIComponent(id) + '/' + rel;
+      }
+      return s;
+    }
     // 去掉 "game/" 之类的奇怪前缀不做处理；包内路径直接挂到 GAME_ROOT 下
     if (s.charAt(0) === '/') {
       // "/res/a.png" 与 "/assets/..." 都是包内绝对路径
@@ -857,7 +876,7 @@
 
   // 触摸/鼠标坐标换算到游戏逻辑坐标（windowWidth × windowHeight），避免高 DPR / 缩放导致的鼠标漂移
   function logicalPoint(clientX, clientY) {
-    const stage = document.getElementById('wx-stage') || document.body;
+    const stage = realStage();
     const rect = stage.getBoundingClientRect();
     const w = Math.max(1, W.innerWidth);
     const h = Math.max(1, W.innerHeight);
@@ -882,7 +901,7 @@
     hub.emit('touch' + type, ev);
   }
   function bindInput() {
-    const target = document.getElementById('wx-stage') || document.body;
+    const target = realStage();
     let mouseDown = false;
     target.addEventListener('mousedown', (e) => { if (e.button !== 0) return; mouseDown = true; touchFromMouse(e, 'start'); e.preventDefault(); });
     W.addEventListener('mousemove', (e) => { if (mouseDown) touchFromMouse(e, 'move'); });
@@ -1091,11 +1110,11 @@
   let mainCanvas = null;
   function getMainCanvas() {
     if (!mainCanvas) {
-      mainCanvas = document.getElementById('wx-canvas');
+      mainCanvas = NativeGetElementById ? NativeGetElementById('wx-canvas') : null;
       if (!mainCanvas) {
-        mainCanvas = document.createElement('canvas');
+        mainCanvas = NativeCreateElement('canvas');
         mainCanvas.id = 'wx-canvas';
-        (document.getElementById('wx-stage') || document.body).appendChild(mainCanvas);
+        realStage().appendChild(mainCanvas);
       }
     }
     return mainCanvas;
@@ -1493,7 +1512,7 @@
     // ---- 系统 ----
     getSystemInfoSync: sysInfo,
     getSystemInfo(o) { settle(o, 'getSystemInfo', null, sysInfo()); },
-    getWindowInfo: windowInfo, getDeviceInfo: deviceInfo, getAppBaseInfo: appBaseInfo, getSystemSetting() { return { bluetoothEnabled: false, locationEnabled: false, wifiEnabled: true, deviceOrientation: sysInfo().deviceOrientation }; },
+    getWindowInfo: windowInfo, getWindowInfoSync: windowInfo, getDeviceInfo: deviceInfo, getAppBaseInfo: appBaseInfo, getSystemSetting() { return { bluetoothEnabled: false, locationEnabled: false, wifiEnabled: true, deviceOrientation: sysInfo().deviceOrientation }; },
     getAppAuthorizeSetting() { return { albumAuthorized: 'authorized', cameraAuthorized: 'authorized', locationAuthorized: 'authorized', microphoneAuthorized: 'authorized', notificationAuthorized: 'authorized' }; },
     getAccountInfoSync: acctInfo,
     getLaunchOptionsSync() { return clone(launchOpts); },
@@ -1538,8 +1557,7 @@
       v.playsInline = true; v.webkitPlaysInline = true;
       v.style.position = 'absolute'; v.style.left = '0'; v.style.top = '0'; v.style.width = '100%'; v.style.height = '100%';
       v.style.display = 'none'; v.style.zIndex = '10';
-      const stage = document.getElementById('wx-stage') || document.body;
-      stage.appendChild(v);
+      realStage().appendChild(v);
       const wrap = {
         _el: v,
         get src() { return v.src; }, set src(x) { v.src = resolveUrl(x); if (!x) v.style.display = 'none'; },
@@ -1553,6 +1571,13 @@
         showStatusBar() {}, hideStatusBar() {}, destroy() { try { v.pause(); v.remove(); } catch (e) {} },
         onPlay(f) { v.addEventListener('play', f); }, onPause(f) { v.addEventListener('pause', f); }, onEnded(f) { v.addEventListener('ended', f); },
         onError(f) { v.addEventListener('error', f); }, onTimeUpdate(f) { v.addEventListener('timeupdate', f); },
+        get onplay() { return v.onplay; }, set onplay(f) { v.onplay = f; },
+        get onpause() { return v.onpause; }, set onpause(f) { v.onpause = f; },
+        get onended() { return v.onended; }, set onended(f) { v.onended = f; },
+        get onerror() { return v.onerror; }, set onerror(f) { v.onerror = f; },
+        get ontimeupdate() { return v.ontimeupdate; }, set ontimeupdate(f) { v.ontimeupdate = f; },
+        get onloadeddata() { return v.onloadeddata; }, set onloadeddata(f) { v.onloadeddata = f; },
+        get onloadedmetadata() { return v.onloadedmetadata; }, set onloadedmetadata(f) { v.onloadedmetadata = f; },
         onWaiting(f) { v.addEventListener('waiting', f); }, onProgress(f) {}, onLoadedData(f) { v.addEventListener('loadeddata', f); },
         onLoadedMetadata(f) { v.addEventListener('loadedmetadata', f); },
       };

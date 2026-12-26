@@ -327,28 +327,142 @@ function inspectVersionDir(versionDir, extra = {}) {
 // ---------------------------------------------------------------------------
 // 插件包（__plugin__/<provider>/<ver>/__PLUGINCODE__.wxapkg）
 // ---------------------------------------------------------------------------
-function findPluginPackages(root, providers) {
-  const out = {};
-  for (const provider of providers || []) {
-    // 旧版布局：packages/__plugin__/<provider>/<ver>/__PLUGINCODE__.wxapkg
-    // 微信 4.x 布局：packages/<provider>/<ver>/__PLUGINCODE__.wxapkg（如 UnityPlugin wxe5a48f1ed5f544b7）
-    const dirs = [
-      path.join(root, 'packages', '__plugin__', provider),
-      path.join(root, 'packages', provider),
-    ];
-    for (const dir of dirs) {
-      const versions = listVersions(dir);
-      for (const v of versions) {
-        const pkg = path.join(dir, v, '__PLUGINCODE__.wxapkg');
-        if (fs.existsSync(pkg)) {
-          out[provider] = { file: pkg, version: v };
-          break;
-        }
-      }
-      if (out[provider]) break;
+function listPluginCandidates(root, provider) {
+  const out = [];
+  const seen = new Set();
+  // 旧版布局：packages/__plugin__/<provider>/<ver>/__PLUGINCODE__.wxapkg
+  // 微信 4.x 布局：packages/<provider>/<ver>/__PLUGINCODE__.wxapkg（如 UnityPlugin wxe5a48f1ed5f544b7）
+  const dirs = [
+    path.join(root, 'packages', '__plugin__', provider),
+    path.join(root, 'packages', provider),
+  ];
+  for (const dir of dirs) {
+    for (const v of listVersions(dir)) {
+      const pkg = path.join(dir, v, '__PLUGINCODE__.wxapkg');
+      if (seen.has(pkg) || !fs.existsSync(pkg)) continue;
+      seen.add(pkg);
+      out.push({ file: pkg, version: v });
     }
   }
   return out;
+}
+
+const pluginTokensCache = new Map();
+function versionTokensInJs(code) {
+  const set = new Set();
+  const m = String(code || '').match(/\b\d+\.\d+\.\d+\b/g) || [];
+  for (const v of m) set.add(v);
+  return set;
+}
+
+/** 读取插件包里 plugin.js 出现过的完整 x.y.z 版本号集合（带缓存）。 */
+function pluginPackageVersionTokens(pkgFile, provider) {
+  try {
+    const st = fs.statSync(pkgFile);
+    const key = `${pkgFile}|${st.size}|${st.mtimeMs}`;
+    if (pluginTokensCache.has(key)) return pluginTokensCache.get(key);
+    const parsed = parseWxapkg(fs.readFileSync(pkgFile), { appid: provider });
+    const raw = readWxapkgEntry(parsed, 'plugin.js');
+    const tokens = raw ? versionTokensInJs(raw.toString('utf8')) : new Set();
+    if (pluginTokensCache.size > 80) pluginTokensCache.clear();
+    pluginTokensCache.set(key, tokens);
+    return tokens;
+  } catch {
+    return new Set();
+  }
+}
+
+function installedPluginVersionTokens(wxDir, provider) {
+  try {
+    const file = path.join(wxDir, '__plugin__', provider, 'plugin.js');
+    const st = fs.statSync(file);
+    const key = `${file}|${st.size}|${st.mtimeMs}`;
+    if (pluginTokensCache.has(key)) return pluginTokensCache.get(key);
+    const tokens = versionTokensInJs(fs.readFileSync(file, 'utf8'));
+    if (pluginTokensCache.size > 80) pluginTokensCache.clear();
+    pluginTokensCache.set(key, tokens);
+    return tokens;
+  } catch {
+    return new Set();
+  }
+}
+
+function normalizePluginWants(providersOrMap, versions) {
+  const out = [];
+  const seen = new Map();
+  const push = (provider, wantVersion) => {
+    const p = String(provider || '').trim();
+    if (!p) return;
+    const want = String(wantVersion || '').trim();
+    const cleanWant = want && want.toLowerCase() !== 'latest' ? want : '';
+    if (!seen.has(p)) {
+      const item = { provider: p, wantVersion: cleanWant };
+      seen.set(p, item);
+      out.push(item);
+    } else if (cleanWant && !seen.get(p).wantVersion) {
+      seen.get(p).wantVersion = cleanWant;
+    }
+  };
+  if (Array.isArray(providersOrMap)) {
+    for (const p of providersOrMap) {
+      if (typeof p === 'string') push(p, versions && versions[p]);
+      else if (p && typeof p === 'object') push(p.provider, p.version || (versions && versions[p.provider]));
+    }
+  } else if (providersOrMap && typeof providersOrMap === 'object') {
+    for (const entry of Object.values(providersOrMap)) {
+      if (entry && typeof entry === 'object') push(entry.provider, entry.version);
+    }
+  }
+  return out;
+}
+
+function pickPluginFromCandidates(candidates, wantVersion) {
+  if (!candidates || !candidates.length) return null;
+  if (wantVersion) {
+    for (const c of candidates) {
+      if (pluginPackageVersionTokens(c.file, c.provider || '').has(wantVersion)) {
+        return { file: c.file, version: c.version, matched: true, declaredVersion: wantVersion };
+      }
+    }
+  }
+  const first = candidates[0];
+  return { file: first.file, version: first.version, matched: !wantVersion, declaredVersion: wantVersion || '' };
+}
+
+/** 在单个微信缓存根里找插件包：优先匹配游戏声明的 version（在 plugin.js 中核对完整版本号）。 */
+function findPluginPackages(root, providersOrMap, versions) {
+  const out = {};
+  for (const { provider, wantVersion } of normalizePluginWants(providersOrMap, versions)) {
+    const cands = listPluginCandidates(root, provider).map((c) => ({ ...c, provider }));
+    const picked = pickPluginFromCandidates(cands, wantVersion);
+    if (picked) out[provider] = picked;
+  }
+  return out;
+}
+
+/** 跨多个缓存根找插件：任一缓存根有声明的精确版本就优先使用，避免装了高版本导致 SystemJS 找不到 chunk。 */
+function findPluginPackagesMultiRoot(roots, providersOrMap, versions) {
+  const rootList = (roots || []).filter(Boolean);
+  const out = {};
+  for (const { provider, wantVersion } of normalizePluginWants(providersOrMap, versions)) {
+    const cands = [];
+    for (const root of rootList) {
+      for (const c of listPluginCandidates(root, provider)) cands.push({ ...c, provider });
+    }
+    const picked = pickPluginFromCandidates(cands, wantVersion);
+    if (picked) out[provider] = picked;
+  }
+  return out;
+}
+
+function pluginMismatchWarnings(copied) {
+  const warnings = [];
+  for (const c of copied || []) {
+    if (c && c.matched === false && c.declaredVersion) {
+      warnings.push(`引擎插件需要版本 ${c.declaredVersion}，本机微信缓存里没找到该版本，已用其他版本代替，可能导致加载报错`);
+    }
+  }
+  return warnings;
 }
 
 function dirSize(dir, limit = 400 * 1024 * 1024) {
@@ -436,7 +550,7 @@ function scanLocalGames(options = {}) {
       const iconFile = findIconFile(root, appid);
       const icon = (iconFile && readIconData(iconFile, /\.png$/i.test(iconFile) ? 'image/png' : 'image/jpeg')) || entry.icon || '';
       const providers = Object.values(found.gamePlugins || {}).map((p) => p && p.provider).filter(Boolean);
-      const plugins = findPluginPackages(root, providers);
+      const plugins = findPluginPackagesMultiRoot(roots, found.gamePlugins);
       const usrDir = findAppletUsrDir(root, appid);
       const usrSize = usrDir ? dirSize(usrDir, 400 * 1024 * 1024) : 0;
       const name = entry.name || `微信小游戏 ${appid.slice(-4).toUpperCase()}`;
@@ -586,7 +700,9 @@ function copyPlugins(wxDir, providers, pluginPackages) {
         if (f.name !== 'plugin.js' && f.name !== 'plugin.json' && !/^[a-z0-9_.-]+$/i.test(f.name)) continue;
         fs.writeFileSync(path.join(destDir, f.name), parsed.buffer.subarray(f.offset, f.offset + f.size));
       }
-      if (fs.existsSync(path.join(destDir, 'plugin.js'))) copied.push({ provider, version: info.version });
+      if (fs.existsSync(path.join(destDir, 'plugin.js'))) {
+        copied.push({ provider, version: info.version, matched: info.matched !== false, declaredVersion: info.declaredVersion || '' });
+      }
     } catch {
       // 单个插件失败不影响主流程；运行时 requirePlugin 会退化为空壳
     }
@@ -658,7 +774,91 @@ function extractPackagesIntoWxDir(wxDir, pkgs, appid) {
   return { total, config };
 }
 
-/** 把扫描到的本机小游戏添加到本地库。同一 appid 已存在时直接返回已有记录。 */
+// ---------------------------------------------------------------------------
+// 添加时完整性检测：拦截缺启动核心分包（data-package / wasmcode* / main 等）或大量分包未下载的包
+// ---------------------------------------------------------------------------
+const CORE_SUBPACKAGE_NAMES = /^(wasmcode\d*|data-package|main|libs|scripts?)$/i;
+
+function subPackageSpecs(config) {
+  const list = Array.isArray(config && config.subPackages) ? config.subPackages : [];
+  const out = [];
+  for (const sp of list) {
+    if (!sp) continue;
+    const root = String(sp.root || (sp.name ? sp.name + '/' : '')).replace(/^\/+|\/+$/g, '');
+    if (!root) continue;
+    const name = String(sp.name || root);
+    const lastSeg = root.split('/').pop();
+    out.push({ name, root, core: CORE_SUBPACKAGE_NAMES.test(lastSeg) || CORE_SUBPACKAGE_NAMES.test(name) });
+  }
+  return out;
+}
+
+function evaluateSubpackages(config, hasRootFn) {
+  const specs = subPackageSpecs(config);
+  const missing = specs.filter((s) => !hasRootFn(s.root));
+  const coreMissing = missing.filter((s) => s.core);
+  const ratio = specs.length ? missing.length / specs.length : 0;
+  const hardBlocked = coreMissing.length > 0 || (missing.length >= 2 && ratio >= 0.5);
+  return {
+    total: specs.length,
+    missing: missing.map((s) => s.name),
+    coreMissing: coreMissing.map((s) => s.name),
+    missingRatio: ratio,
+    ok: missing.length === 0,
+    hardBlocked,
+  };
+}
+
+function dirHasFiles(p) {
+  try {
+    const st = fs.statSync(p);
+    if (st.isFile()) return st.size > 0;
+    if (!st.isDirectory()) return false;
+    return fs.readdirSync(p).length > 0;
+  } catch { return false; }
+}
+
+function checkDiskSubpackages(wxDir) {
+  let config = {};
+  try { config = JSON.parse(fs.readFileSync(path.join(wxDir, 'app-config.json'), 'utf8')); } catch { config = {}; }
+  return evaluateSubpackages(config, (root) => dirHasFiles(path.join(wxDir, root)));
+}
+
+function checkPkgFilesSubpackages(pkgFiles, appid) {
+  let config = {};
+  const allNames = [];
+  for (const f of pkgFiles || []) {
+    const info = parsePackageCached(f, appid);
+    if (!info) continue;
+    if (!Array.isArray(config.subPackages) && info.config && Array.isArray(info.config.subPackages)) config = info.config || {};
+    for (const n of info.names) allNames.push(String(n).replace(/^\/+/, ''));
+  }
+  return evaluateSubpackages(config, (root) => {
+    const prefix = root + '/';
+    for (const n of allNames) { if (n === root || n.startsWith(prefix)) return true; }
+    return false;
+  });
+}
+
+function incompleteError(check) {
+  const detail = check.coreMissing.length
+    ? `缺少启动必需分包：${check.coreMissing.slice(0, 4).join('、')}`
+    : `共 ${check.total} 个分包缺 ${check.missing.length} 个（如 ${check.missing.slice(0, 3).join('、')}）`;
+  return new AppError('WXGAME_INCOMPLETE', `本机微信文件不全（${detail}），已阻止添加。请先在电脑微信里打开这个游戏进入主界面让微信下载分包，再回来添加`);
+}
+
+function subpackageWarnings(check) {
+  if (!check || !check.missing.length || check.hardBlocked) return [];
+  return [`有 ${check.missing.length} 个非启动必需分包未缓存（${check.missing.slice(0, 3).join('、')}${check.missing.length > 3 ? ' 等' : ''}），玩到对应内容时可能无法加载`];
+}
+
+function isInstalledComplete(wxDir) {
+  if (!fs.existsSync(path.join(wxDir, 'game.js'))) return false;
+  try { if (fs.statSync(path.join(wxDir, 'game.js')).size === 0) return false; } catch { return false; }
+  return checkDiskSubpackages(wxDir).ok;
+}
+
+/** 把扫描到的本机小游戏添加到本地库。同 appid 已完整入库时返回已有记录；缓存不完整时阻止入库并说明原因。 */
 function installLocalGame({ store, catalog, item }) {
   if (!item || !item.appid) throw new AppError('INVALID_INPUT', '缺少小游戏信息，请重新扫描');
   const map = catalog instanceof Map ? catalog : loadCatalog();
@@ -667,8 +867,13 @@ function installLocalGame({ store, catalog, item }) {
   const id = wxIdFor(item.appid);
   const dir = store.gameDir(id);
   const wxDir = path.join(dir, 'wx');
-  if (existing && fs.existsSync(path.join(wxDir, 'game.js'))) return { game: existing, duplicate: true };
+  if (existing && isInstalledComplete(wxDir)) return { game: existing, duplicate: true, warnings: [] };
 
+  const freshInstall = !fs.existsSync(path.join(wxDir, 'game.js'));
+  if (freshInstall) {
+    const pre = checkPkgFilesSubpackages(item.pkgFiles || [], item.appid);
+    if (pre.hardBlocked) throw incompleteError(pre);
+  }
   const pkgs = (item.pkgFiles || []).map((file) => {
     try {
       return { file, buffer: fs.readFileSync(file) };
@@ -690,7 +895,17 @@ function installLocalGame({ store, catalog, item }) {
     }
   } catch { /* 运行数据复制失败不影响游戏本体 */ }
   const providers = Object.values(config.gamePlugins || config.plugins || {}).map((p) => p && p.provider).filter(Boolean);
-  const copied = copyPlugins(wxDir, providers, item.pluginPackages || {});
+  const roots = item.root ? [item.root] : existingWechatRoots();
+  const allRoots = Array.from(new Set([...roots, ...existingWechatRoots()]));
+  const resolvedPlugins = findPluginPackagesMultiRoot(allRoots, config.gamePlugins || config.plugins || {});
+  for (const [prov, info] of Object.entries(item.pluginPackages || {})) {
+    if (!resolvedPlugins[prov] || (!resolvedPlugins[prov].matched && info && info.matched)) resolvedPlugins[prov] = info;
+  }
+  const pluginPackages = Object.assign({}, item.pluginPackages || {}, resolvedPlugins);
+  const copied = copyPlugins(wxDir, providers, pluginPackages);
+  const diskCheck = checkDiskSubpackages(wxDir);
+  if (diskCheck.hardBlocked) throw incompleteError(diskCheck);
+  const warnings = [...subpackageWarnings(diskCheck), ...pluginMismatchWarnings(copied)];
   let iconBuf = null;
   if (item.iconFile && fs.existsSync(item.iconFile)) {
     try { iconBuf = fs.readFileSync(item.iconFile); } catch { iconBuf = null; }
@@ -719,7 +934,7 @@ function installLocalGame({ store, catalog, item }) {
   record.hasUsrData = usrSize > 0;
   const game = store.addGame(record);
   try { writeJson(path.join(dir, 'wxgame.json'), { appid: record.appid, version: record.wxVersion, plugins: copied, installedAt: record.createdAt }); } catch { /* ignore */ }
-  return { game, duplicate: false };
+  return { game, duplicate: false, warnings };
 }
 
 /** 在 worker 线程里解包安装：主进程不卡 UI（大包解压 / 复制运行缓存放到后台线程）。 */
@@ -731,23 +946,29 @@ function installLocalGameAsync({ store, catalog, item }) {
   const id = wxIdFor(item.appid);
   const dir = store.gameDir(id);
   const wxDir = path.join(dir, 'wx');
-  if (existing && fs.existsSync(path.join(wxDir, 'game.js'))) return Promise.resolve({ game: existing, duplicate: true });
+  if (existing && isInstalledComplete(wxDir)) return Promise.resolve({ game: existing, duplicate: true, warnings: [] });
 
   const pkgs = [];
   for (const file of item.pkgFiles || []) {
-    if (!fs.existsSync(file)) throw new AppError('FILE_MISSING', '读取微信缓存包失败，可能已被微信清理');
+    if (!fs.existsSync(file)) return Promise.reject(new AppError('FILE_MISSING', '读取微信缓存包失败，可能已被微信清理'));
     pkgs.push(file);
   }
-  if (pkgs.length === 0) throw new AppError('FILE_MISSING', '没有找到可解包的小游戏文件');
-  const usrDir = item.usrDir || '';
-  if (!usrDir) {
+  if (pkgs.length === 0) return Promise.reject(new AppError('FILE_MISSING', '没有找到可解包的小游戏文件'));
+  const freshInstall = !fs.existsSync(path.join(wxDir, 'game.js'));
+  if (freshInstall) {
+    const pre = checkPkgFilesSubpackages(pkgs, item.appid);
+    if (pre.hardBlocked) return Promise.reject(incompleteError(pre));
+  }
+  if (!item.usrDir) {
     try { item.usrDir = findAppletUsrDir(item.root, item.appid); } catch { item.usrDir = ''; }
   }
-  let pluginPackages = item.pluginPackages && Object.keys(item.pluginPackages).length ? item.pluginPackages : {};
-  const roots = existingWechatRoots();
-  const providers = Object.values(item.gamePlugins || {}).map((p) => p && p.provider).filter(Boolean);
-  if (providers.length) {
-    for (const root of roots) Object.assign(pluginPackages, findPluginPackages(root, providers));
+  const roots = item.root && !existingWechatRoots().includes(item.root) ? [item.root, ...existingWechatRoots()] : existingWechatRoots();
+  const mainInfo = parsePackageCached(pkgs[0], item.appid);
+  const gamePlugins = (mainInfo && mainInfo.config && (mainInfo.config.gamePlugins || mainInfo.config.plugins)) || item.gamePlugins || {};
+  const pluginPackages = findPluginPackagesMultiRoot(roots, gamePlugins);
+  // 缓存扫描里已匹配好的版本作为兜底，主进程按声明版本挑到的精确版本优先
+  for (const [prov, info] of Object.entries(item.pluginPackages || {})) {
+    if (!pluginPackages[prov] || (!pluginPackages[prov].matched && info && info.matched)) pluginPackages[prov] = info;
   }
   return new Promise((resolve, reject) => {
     let worker;
@@ -781,6 +1002,9 @@ function installLocalGameAsync({ store, catalog, item }) {
       try {
         const config = msg.config || {};
         const copied = msg.copied || [];
+        const diskCheck = checkDiskSubpackages(wxDir);
+        if (diskCheck.hardBlocked) throw incompleteError(diskCheck);
+        const warnings = [...subpackageWarnings(diskCheck), ...pluginMismatchWarnings(copied)];
         const allProviders = Object.values(config.gamePlugins || config.plugins || {}).map((p) => p && p.provider).filter(Boolean);
         let iconBuf = null;
         if (item.iconFile && fs.existsSync(item.iconFile)) {
@@ -809,7 +1033,7 @@ function installLocalGameAsync({ store, catalog, item }) {
         record.hasUsrData = (msg.usrSize || 0) > 0;
         const game = store.addGame(record);
         try { writeJson(path.join(dir, 'wxgame.json'), { appid: record.appid, version: record.wxVersion, plugins: copied, installedAt: record.createdAt }); } catch { /* ignore */ }
-        resolve({ game, duplicate: false });
+        resolve({ game, duplicate: false, warnings });
       } catch (error) {
         reject(error);
       }
@@ -822,31 +1046,43 @@ function installLocalGameAsync({ store, catalog, item }) {
   });
 }
 
-/** 已安装的小游戏缺少引擎插件（旧版本安装时未拷贝）时，从本机微信缓存补拷。 */
+/** 已安装的小游戏缺少引擎插件，或已装插件与声明版本不符且缓存里有精确版本时，从本机微信缓存补拷/纠正。 */
 async function ensureInstalledPlugins(store, game, options = {}) {
   if (!game || game.kind !== 'wxgame' || !game.appid) return game;
   const dir = store.gameDir(game.id);
   const wxDir = path.join(dir, 'wx');
   let config = {};
   try { config = JSON.parse(fs.readFileSync(path.join(wxDir, 'app-config.json'), 'utf8')); } catch { return game; }
-  const providers = Object.values(config.gamePlugins || config.plugins || {}).map((p) => p && p.provider).filter(Boolean);
+  const gamePlugins = config.gamePlugins || config.plugins || {};
+  const wants = normalizePluginWants(gamePlugins);
+  const providers = wants.map((w) => w.provider);
   if (!providers.length) return game;
-  const missing = providers.filter((p) => !fs.existsSync(path.join(wxDir, '__plugin__', p, 'plugin.js')));
-  if (!missing.length) {
+  const roots = Array.isArray(options.roots) && options.roots.length ? options.roots : existingWechatRoots();
+  const available = findPluginPackagesMultiRoot(roots, gamePlugins);
+  const toFix = [];
+  for (const { provider, wantVersion } of wants) {
+    const installedFile = path.join(wxDir, '__plugin__', provider, 'plugin.js');
+    if (!fs.existsSync(installedFile)) { toFix.push(provider); continue; }
+    if (wantVersion) {
+      const tokens = installedPluginVersionTokens(wxDir, provider);
+      const exactAvailable = available[provider] && available[provider].matched;
+      if (tokens.size > 0 && !tokens.has(wantVersion) && exactAvailable) toFix.push(provider);
+    }
+  }
+  if (!toFix.length) {
     if (game.missingPlugins && game.missingPlugins.length) {
-      const updated = store.updateGame(game.id, { missingPlugins: [] });
+      const updated = store.updateGame(game.id, { missingPlugins: providers.filter((p) => !fs.existsSync(path.join(wxDir, '__plugin__', p, 'plugin.js'))) });
       if (updated) { try { await store.writeGameMeta(updated); } catch { /* ignore */ } }
       return updated || game;
     }
     return game;
   }
-  const pluginPackages = {};
-  const roots = Array.isArray(options.roots) && options.roots.length ? options.roots : existingWechatRoots();
-  for (const root of roots) Object.assign(pluginPackages, findPluginPackages(root, missing));
-  const copied = copyPlugins(wxDir, missing, pluginPackages);
+  const pickedPackages = {};
+  for (const p of toFix) if (available[p]) pickedPackages[p] = available[p];
+  const copied = copyPlugins(wxDir, toFix, pickedPackages);
   if (!copied.length) return game;
   const plugins = Array.from(new Set([...(game.plugins || []), ...copied.map((c) => c.provider)]));
-  const missingPlugins = providers.filter((p) => !plugins.includes(p));
+  const missingPlugins = providers.filter((p) => !fs.existsSync(path.join(wxDir, '__plugin__', p, 'plugin.js')));
   const updated = store.updateGame(game.id, { plugins, missingPlugins });
   if (updated) { try { await store.writeGameMeta(updated); } catch { /* ignore */ } }
   return updated || game;
@@ -947,18 +1183,7 @@ async function downloadEntryCover({ store, http, game, entry, fallbackIconFile }
 // 引擎会卡在加载 wasmcode/资源分包（黑屏或进度条不动），需要从平台补齐完整包。
 // ---------------------------------------------------------------------------
 function listMissingSubpackages(wxDir) {
-  let config = {};
-  try { config = JSON.parse(fs.readFileSync(path.join(wxDir, 'app-config.json'), 'utf8')); } catch { return []; }
-  const list = Array.isArray(config.subPackages) ? config.subPackages : [];
-  const missing = [];
-  for (const sp of list) {
-    if (!sp) continue;
-    const rawRoot = String(sp.root || (sp.name ? sp.name + '/' : '')).replace(/^\/+/, '').replace(/\/+$/, '');
-    if (!rawRoot) continue;
-    const dir = path.join(wxDir, rawRoot);
-    if (!fs.existsSync(dir)) missing.push(String(sp.name || rawRoot));
-  }
-  return missing;
+  return checkDiskSubpackages(wxDir).missing;
 }
 
 /** 把从微信平台下载的完整包（主包 + 分包）解包进已安装游戏的 wx 目录（覆盖补全）。 */
@@ -1047,9 +1272,11 @@ module.exports = {
   loadAppInfoCache,
   saveAppInfoCache,
   findPluginPackages,
+  findPluginPackagesMultiRoot,
   installLocalGame,
   installLocalGameAsync,
   listMissingSubpackages,
+  checkDiskSubpackages,
   extractPackagesIntoExistingGame,
   ensureInstalledPlugins,
   scanCachePath,

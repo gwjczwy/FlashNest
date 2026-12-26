@@ -281,11 +281,14 @@ test('微信 4.x 插件包在 packages/<provider>/<版本>，异步安装会拷�
         gamePlugins: { UnityPlugin: { version: '1.2.83', provider } },
       })],
     ]));
+    fs.writeFileSync(path.join(verDir, '_data-package_.wxapkg'), buildWxapkg([
+      ['data-package/game.js', '// data-package'],
+    ]));
     // 4.x 真实布局：packages/<provider>/<版本>/__PLUGINCODE__.wxapkg
     const plugDir = path.join(applet, 'packages', provider, '337');
     fs.mkdirSync(plugDir, { recursive: true });
     fs.writeFileSync(path.join(plugDir, '__PLUGINCODE__.wxapkg'), buildWxapkg([
-      ['plugin.js', 'define("__plugin__/' + provider + '", function(){});'],
+      ['plugin.js', 'var engineVer="1.2.83"; define("__plugin__/' + provider + '", function(){});'],
       ['plugin.json', '{}'],
     ]));
     const usrDir = path.join(applet, 'local', appid, 'usr');
@@ -322,9 +325,152 @@ test('微信 4.x 插件包在 packages/<provider>/<版本>，异步安装会拷�
     assert.ok(repaired.plugins.includes(provider));
 
     // 包文件被清理后缓存自动剔除失效项
-    fs.rmSync(path.join(verDir, '__WITHOUT_MULTI_PLUGINCODE__.wxapkg'));
+    for (const f of item.pkgFiles) fs.rmSync(f, { force: true });
     const cached2 = wxgame.loadScanCache(dataDir);
     assert.equal(cached2.games.length, 0);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('插件版本按游戏声明精确匹配：避开高版本目录，启动前自动纠正已装错版本插件', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxpver-'));
+  const applet = path.join(base, 'applet');
+  const appid = 'wx1111222233334444';
+  const provider = 'wx0446ba2621dda60a';
+  const dataDir = path.join(base, 'data');
+  try {
+    const verDir = path.join(applet, 'packages', appid, '10');
+    fs.mkdirSync(verDir, { recursive: true });
+    fs.writeFileSync(path.join(verDir, '__WITHOUT_MULTI_PLUGINCODE__.wxapkg'), buildWxapkg([
+      ['game.js', 'requirePlugin("cocos");'],
+      ['app-config.json', JSON.stringify({
+        deviceOrientation: 'portrait',
+        gamePlugins: { cocos: { provider, version: '3.8.5' } },
+      })],
+    ]));
+    // 目录号 41=3.8.5、44=3.8.8：按目录数字降序默认会误拿 44
+    for (const [dirVer, pluginVer] of [['41', '3.8.5'], ['44', '3.8.8']]) {
+      const d = path.join(applet, 'packages', provider, dirVer);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, '__PLUGINCODE__.wxapkg'), buildWxapkg([
+        ['plugin.js', `var ver="${pluginVer}"; define("__plugin__/${provider}", function(){});`],
+        ['plugin.json', '{}'],
+      ]));
+    }
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [applet] });
+    const item = scan.games[0];
+    assert.equal(item.pluginPackages[provider].version, '41');
+    assert.equal(item.pluginPackages[provider].matched, true);
+
+    const store = new Store(dataDir);
+    store.init();
+    const res = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item });
+    assert.equal(res.duplicate, false);
+    assert.deepEqual(res.warnings, []);
+    const installedJs = path.join(store.gameDir(res.game.id), 'wx', '__plugin__', provider, 'plugin.js');
+    assert.ok(fs.readFileSync(installedJs, 'utf8').includes('3.8.5'));
+
+    // 人为换成错误的 3.8.8：ensureInstalledPlugins 应在启动前换回 3.8.5
+    fs.writeFileSync(installedJs, `var ver="3.8.8";`);
+    const repaired = await wxgame.ensureInstalledPlugins(store, res.game, { roots: [applet] });
+    assert.ok(repaired.plugins.includes(provider));
+    assert.ok(fs.readFileSync(installedJs, 'utf8').includes('3.8.5'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('插件声明版本缓存里没有时回退安装并返回警告', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxpwarn-'));
+  const applet = path.join(base, 'applet');
+  const appid = 'wx5555666677778888';
+  const provider = 'wx0446ba2621dda60a';
+  try {
+    const verDir = path.join(applet, 'packages', appid, '1');
+    fs.mkdirSync(verDir, { recursive: true });
+    fs.writeFileSync(path.join(verDir, '__APP__.wxapkg'), buildWxapkg([
+      ['game.js', '1'],
+      ['app-config.json', JSON.stringify({ gamePlugins: { cocos: { provider, version: '3.8.0' } } })],
+    ]));
+    const d = path.join(applet, 'packages', provider, '44');
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, '__PLUGINCODE__.wxapkg'), buildWxapkg([
+      ['plugin.js', 'var ver="3.8.8";'],
+      ['plugin.json', '{}'],
+    ]));
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [applet] });
+    const item = scan.games[0];
+    assert.equal(item.pluginPackages[provider].matched, false);
+    const store = new Store(path.join(base, 'data'));
+    store.init();
+    const res = wxgame.installLocalGame({ store, catalog: new Map(), item });
+    assert.equal(res.duplicate, false);
+    assert.ok(res.warnings.some((w) => w.includes('3.8.0')));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('添加时完整性检测：缺核心分包或大量分包未缓存直接拦截；少量非核心缺失给警告；已装残缺可补全', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxcomp-'));
+  const appid = 'wx9999888877776666';
+  const makeItemRoot = (name, subSpecs, includeNames) => {
+    const root = path.join(base, name);
+    const pkgDir = path.join(root, 'packages', appid, '2');
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.writeFileSync(path.join(pkgDir, '__APP__.wxapkg'), buildWxapkg([
+      ['game.js', '1'],
+      ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
+    ]));
+    for (const sp of subSpecs) {
+      if (!includeNames.includes(sp.name)) continue;
+      const r = sp.root.replace(/^\/+|\/+$/g, '');
+      const fileName = '_' + r.replace(/\//g, '_') + '_.wxapkg';
+      fs.writeFileSync(path.join(pkgDir, fileName), buildWxapkg([[`${r}/game.js`, '// sub']]));
+    }
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [root] });
+    return scan.games[0];
+  };
+  try {
+    const store = new Store(path.join(base, 'data'));
+    store.init();
+    // 1) 缺 data-package：同步与异步都拦截，不入库
+    const spData = [{ name: 'wasmcode', root: '/wasmcode/' }, { name: 'data-package', root: '/data-package/' }];
+    const missingData = makeItemRoot('m1', spData, ['wasmcode']);
+    assert.throws(() => wxgame.installLocalGame({ store, catalog: new Map(), item: missingData }), (e) => e.code === 'WXGAME_INCOMPLETE');
+    await assert.rejects(wxgame.installLocalGameAsync({ store, catalog: new Map(), item: missingData }), (e) => e.code === 'WXGAME_INCOMPLETE');
+    assert.equal(store.getGame(wxgame.wxIdFor(appid)), null);
+
+    // 2) 缺 wasmcode2：拦截
+    const missingWasm2 = makeItemRoot('m2', [
+      { name: 'wasmcode', root: '/wasmcode/' }, { name: 'data-package', root: '/data-package/' },
+      { name: 'wasmcode1', root: '/wasmcode1/' }, { name: 'wasmcode2', root: '/wasmcode2/' },
+    ], ['wasmcode', 'data-package', 'wasmcode1']);
+    await assert.rejects(wxgame.installLocalGameAsync({ store, catalog: new Map(), item: missingWasm2 }), (e) => e.code === 'WXGAME_INCOMPLETE' && e.message.includes('wasmcode2'));
+    assert.equal(store.getGame(wxgame.wxIdFor(appid)), null);
+
+    // 3) 缺 >=50% 非核心分包：拦截（模拟羊了个羊 / 再玩亿关卡一半）
+    const manySps = Array.from({ length: 6 }, (_, i) => ({ name: `level${i}`, root: `/subpackages/level${i}/` }));
+    const missingHalf = makeItemRoot('m3', manySps, ['level0', 'level1']);
+    assert.throws(() => wxgame.installLocalGame({ store, catalog: new Map(), item: missingHalf }), (e) => e.code === 'WXGAME_INCOMPLETE');
+
+    // 4) 仅缺 1 个非核心分包（1/6 < 50%）：允许入库但带警告
+    const minorMiss = makeItemRoot('m4', manySps, ['level0', 'level1', 'level2', 'level3', 'level4']);
+    const okRes = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: minorMiss });
+    assert.equal(okRes.duplicate, false);
+    assert.ok(okRes.warnings.some((w) => w.includes('level5')));
+    assert.ok(store.getGame(okRes.game.id));
+
+    // 5) 已安装记录分包目录变空目录也算缺失；本机缓存补下后重新添加可修复（不走 duplicate 短路）
+    const wxDir = path.join(store.gameDir(okRes.game.id), 'wx');
+    fs.mkdirSync(path.join(wxDir, 'subpackages', 'level5'), { recursive: true });
+    assert.deepEqual(wxgame.listMissingSubpackages(wxDir), ['level5']);
+    const fullItem = makeItemRoot('m5', manySps, ['level0', 'level1', 'level2', 'level3', 'level4', 'level5']);
+    const repaired = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: fullItem });
+    assert.equal(repaired.duplicate, false);
+    assert.deepEqual(repaired.warnings, []);
+    assert.deepEqual(wxgame.listMissingSubpackages(wxDir), []);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

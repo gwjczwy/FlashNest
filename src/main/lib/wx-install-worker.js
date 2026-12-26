@@ -23,7 +23,9 @@ function copyPlugins(wxDir, providers, pluginPackages) {
         if (f.name !== 'plugin.js' && f.name !== 'plugin.json' && !/^[a-z0-9_.-]+$/i.test(f.name)) continue;
         fs.writeFileSync(path.join(destDir, f.name), parsed.buffer.subarray(f.offset, f.offset + f.size));
       }
-      if (fs.existsSync(path.join(destDir, 'plugin.js'))) copied.push({ provider, version: info.version });
+      if (fs.existsSync(path.join(destDir, 'plugin.js'))) {
+        copied.push({ provider, version: info.version, matched: info.matched !== false, declaredVersion: info.declaredVersion || '' });
+      }
     } catch {
       // 单个插件失败不影响主流程
     }

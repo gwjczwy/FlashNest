@@ -224,7 +224,7 @@
     setTimeout(() => {
       el.classList.add('out');
       setTimeout(() => el.remove(), 260);
-    }, kind === 'error' ? 4200 : 2800);
+    }, kind === 'error' ? (String(message).length > 40 ? 7200 : 4200) : (String(message).length > 40 ? 5600 : 2800));
   }
 
   function openModal(html, className) {
@@ -2221,6 +2221,9 @@
         if (it) { it.installed = true; it.installedId = res.game.id; }
       }
       showToast(res.duplicate ? '已经在本地库里了' : `已添加「${res.game ? res.game.title : '小游戏'}」到本地库，可以在本地游戏里打开`, 'success');
+      if (Array.isArray(res.warnings)) {
+        for (const w of res.warnings.slice(0, 2)) if (w) showToast(String(w), 'info');
+      }
     } catch (error) {
       showToast('添加小游戏时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
     } finally {
@@ -2420,6 +2423,9 @@
       }
       if (res.state) applyState(res.state);
       showToast(res.duplicate ? '这个小游戏已经在本地库里了' : `已下载「${res.game ? res.game.title : '小游戏'}」到本地库`, 'success');
+      if (Array.isArray(res.warnings)) {
+        for (const w of res.warnings.slice(0, 2)) if (w) showToast(String(w), 'info');
+      }
       // 本地库变了：刷新内存里的本机缓存状态（走缓存接口，不重新全量扫描）
       if (state.wxScan) {
         try {

@@ -597,7 +597,8 @@ function registerIpc() {
     const id = appid.toLowerCase();
     const catalog = wxCatalog();
     const existing = wxgame.findExistingGame(store, id);
-    if (existing && fs.existsSync(path.join(store.gameDir(existing.id), 'wx', 'game.js'))) {
+    if (existing && fs.existsSync(path.join(store.gameDir(existing.id), 'wx', 'game.js'))
+      && wxgame.listMissingSubpackages(path.join(store.gameDir(existing.id), 'wx')).length === 0) {
       return { game: existing, duplicate: true, state: currentState() };
     }
     const scanOnce = () => {
