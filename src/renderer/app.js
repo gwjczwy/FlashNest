@@ -2333,7 +2333,10 @@
             setStatus('二维码已过期或被取消，请点「刷新二维码」重新扫码');
             return; // 保留弹窗与刷新按钮，不结束整个下载流程
           } else if (status === 'error') {
-            setStatus('登录失败：' + ((p && p.message) || '网络异常') + '，可点「刷新二维码」重试');
+            const suffix = (p && p.retryable === false)
+              ? '（冷却期内可关闭本弹窗稍后再试）'
+              : '，可点「刷新二维码」重试';
+            setStatus('登录失败：' + ((p && p.message) || '网络异常') + suffix);
             return;
           } else if (status === 'idle') {
             setStatus('登录会话已失效，请点「刷新二维码」');

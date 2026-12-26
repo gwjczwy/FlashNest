@@ -45,7 +45,7 @@ function makeFakeElectron(opts = {}) {
     session: {
       fromPartition(partition) {
         const store = new Map();
-        const state = { destroyed: false, handler: null, filter: null, cookies: store };
+        const state = { destroyed: false, handler: null, filter: null, completeHandler: null, cookies: store };
         const ses = {
           state,
           setUserAgent() {},
@@ -53,6 +53,10 @@ function makeFakeElectron(opts = {}) {
             onBeforeRequest(filter, cb) {
               state.filter = filter;
               state.handler = cb || null;
+            },
+            onCompleted(filter, cb) {
+              if (typeof filter === 'function') { state.completeHandler = null; return; }
+              state.completeHandler = cb || null;
             },
           },
           cookies: {
@@ -90,13 +94,22 @@ function makeFakeElectron(opts = {}) {
               if (sesState && sesState.handler) {
                 sesState.handler({ url: 'https://open.weixin.qq.com/connect/qrcode/xyz123' }, (v) => v);
               }
-              // 模拟用户在 0.4 秒后完成扫码，浏览器收到 OAuth 回调 Cookie
-              setTimeout(() => {
-                if (sesState) {
-                  sesState.cookies.set('accesstoken', { name: 'accesstoken', value: opts.badToken ? 'bad-token' : 'tok123', domain: '.qq.com', path: '/' });
-                  sesState.cookies.set('openid', { name: 'openid', value: 'openid-abc', domain: '.qq.com', path: '/' });
-                }
-              }, 400);
+              if (opts.oauthRejectHttp && sesState) {
+                // 模拟微信侧已确认并跳到 pcyyb_oauth，但应用宝返回 HTTP 403 / -105 且不下发 Cookie
+                setTimeout(() => {
+                  const u = 'https://yybadaccess.3g.qq.com/pc_yyb/pcyyb_oauth?login_type=WX&code=fakecode&state=x';
+                  if (sesState.handler) sesState.handler({ url: u }, (v) => v);
+                  if (sesState.completeHandler) sesState.completeHandler({ url: u, statusCode: opts.oauthRejectHttp });
+                }, 200);
+              } else {
+                // 模拟用户在 0.4 秒后完成扫码，浏览器收到 OAuth 回调 Cookie
+                setTimeout(() => {
+                  if (sesState) {
+                    sesState.cookies.set('accesstoken', { name: 'accesstoken', value: opts.badToken ? 'bad-token' : 'tok123', domain: '.qq.com', path: '/' });
+                    sesState.cookies.set('openid', { name: 'openid', value: 'openid-abc', domain: '.qq.com', path: '/' });
+                  }
+                }, 400);
+              }
             }
             return true;
           },
@@ -145,6 +158,7 @@ test('startBrowserQrLogin completes browser QR flow and saves via Rust finalizer
   assert.equal(sessions.length, 1);
   assert.equal(sessions[0].cookies.get('guid').value, 'a'.repeat(32));
   assert.equal(sessions[0].cookies.get('qimei36').value, 'b'.repeat(36));
+  assert.equal(sessions[0].cookies.has('accesstoken'), false, '不得预置空的 accesstoken Cookie');
 
   const outcome = await handle.result;
   assert.deepEqual(outcome, { status: 'confirmed', nickName: '测试昵称', openid: 'openid-abc' });
@@ -170,4 +184,28 @@ test('startBrowserQrLogin surfaces finalizer error and supports cancel cleanup',
   assert.equal(r2.status, 'cancelled');
   assert.equal(c.windows[0].isDestroyed(), true);
   t.after(() => { h2.cancel(); });
+});
+
+test('startBrowserQrLogin fails fast with retryable:false when App Store OAuth returns HTTP 403 (-105)', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxqrlogin-403-'));
+  const helperBin = makeFakeHelper(dir);
+  const mock = makeFakeElectron({ oauthRejectHttp: 403 });
+  const t0 = Date.now();
+  const handle = await wxqrlogin.startBrowserQrLogin({ dataDir: dir, helperBin, electron: mock.electron, waitSec: 240 });
+  t.after(() => handle.cancel());
+  const r = await handle.result;
+  assert.equal(r.status, 'error');
+  assert.equal(r.retryable, false);
+  assert.match(r.message, /应用宝风控拒绝|code -105/);
+  assert.match(r.message, /暂时无法登录PC应用宝/);
+  assert.ok(Date.now() - t0 < 15000, '应在几秒内失败返回而不是空等 240 秒');
+  assert.equal(mock.windows[0].isDestroyed(), true);
+  assert.equal(mock.sessions[0].completeHandler, null);
+});
+
+test('friendlyError maps -105 and App Store 403 to non-immediate-retry risk messages', () => {
+  assert.match(wxqrlogin.friendlyError('HTTP 403 (code -105)'), /-105/);
+  assert.match(wxqrlogin.friendlyError('HTTP 403 (code -105)'), /不要反复扫码|不要.*扫/);
+  assert.match(wxqrlogin.friendlyOauthHttpError(403), /暂时无法登录PC应用宝/);
+  assert.doesNotMatch(wxqrlogin.friendlyOauthHttpError(403), /请刷新二维码后重试/);
 });

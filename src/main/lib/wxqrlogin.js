@@ -87,12 +87,24 @@ function extractOauthCredentials(cookies) {
   };
 }
 
+function friendlyOauthHttpError(statusCode) {
+  const sc = Number(statusCode) || 0;
+  if (sc === 403) {
+    return '应用宝风控拒绝（HTTP 403，code -105）：微信授权本身已成功，但应用宝提示“您的账号存在登录风险，暂时无法登录PC应用宝”。这是应用宝服务端对当前账号的临时风控限制，连续重扫无效还可能延长限制，请停止重试并等待数小时至 24 小时后再试（或切换常用网络）';
+  }
+  return `应用宝登录换票接口返回 HTTP ${sc || '错误'}，未下发登录凭证，请稍后重试`;
+}
+
 function friendlyError(raw) {
   const msg = String(raw || '').trim();
-  if (/RC_NO_AUTH_ERR|-107|\b403\b/.test(msg)) {
-    return '微信授权回调被拦截（' + msg.slice(0, 160) + '），请刷新二维码后重试';
+  if (/-105\b/.test(msg)) {
+    return '应用宝账号风控拒绝（-105 暂时无法登录PC应用宝）：微信授权已成功但应用宝未放行，请等待数小时至 24 小时后再试，期间不要反复扫码';
   }
-  if (/timed out|timeout|ETIMEDOUT|timeout/i.test(msg)) {
+  if (/\b403\b/.test(msg)) return friendlyOauthHttpError(403);
+  if (/RC_NO_AUTH_ERR|-107/.test(msg)) {
+    return '微信授权换票被拒绝（' + msg.slice(0, 140) + '），请刷新二维码后重试';
+  }
+  if (/timed out|timeout|ETIMEDOUT/i.test(msg)) {
     return '连接微信服务器超时（' + msg.slice(0, 140) + '），请检查网络后重试';
   }
   if (/session_expired|expired/i.test(msg)) return msg;
@@ -199,6 +211,8 @@ async function startBrowserQrLogin(options = {}) {
   win.webContents.setUserAgent(YYB_UA);
 
   let oauthRedirectSeen = false;
+  let oauthStartedAt = 0;
+  let oauthHttpError = 0;
   let qrUrlResolve = null;
   const qrUrlPromise = new Promise((resolve) => { qrUrlResolve = resolve; });
   const filter = {
@@ -213,15 +227,27 @@ async function startBrowserQrLogin(options = {}) {
       qrUrlResolve = null;
     } else if (details.url.includes('/pc_yyb/pcyyb_oauth')) {
       oauthRedirectSeen = true;
+      if (!oauthStartedAt) oauthStartedAt = Date.now();
     }
     callback({});
   });
+  // 应用宝风控拒绝（如 HTTP 403 / code -105）不会下发 accesstoken Cookie，
+  // 必须监听 onCompleted 状态码主动终止，否则前端会在 scanned 状态空等数分钟。
+  if (typeof ses.webRequest.onCompleted === 'function') {
+    ses.webRequest.onCompleted(filter, (details) => {
+      if (details && details.url && details.url.includes('/pc_yyb/pcyyb_oauth')
+          && Number(details.statusCode) >= 400) {
+        oauthHttpError = Number(details.statusCode);
+      }
+    });
+  }
 
   let winDestroyed = false;
   const cleanup = () => {
     if (winDestroyed) return;
     winDestroyed = true;
     try { ses.webRequest.onBeforeRequest(null); } catch { /* ignore */ }
+    try { if (typeof ses.webRequest.onCompleted === 'function') ses.webRequest.onCompleted(null); } catch { /* ignore */ }
     try { deviceChild.kill('SIGKILL'); } catch { /* ignore */ }
     try { if (!win.isDestroyed()) win.destroy(); } catch { /* ignore */ }
     ses.clearStorageData().catch(() => {});
@@ -261,7 +287,6 @@ async function startBrowserQrLogin(options = {}) {
       guid: identity.guid,
       qimei36: identity.qimei36,
       openid: '',
-      accesstoken: '',
       refreshtoken: '',
       logintype: '',
       nickname: '',
@@ -317,9 +342,25 @@ async function startBrowserQrLogin(options = {}) {
     const result = (async () => {
       try {
         while (!state.cancelled && Date.now() < deadline) {
-          if (oauthRedirectSeen) state.progress = 'scanned';
+          // 收到 pcyyb_oauth 回调说明微信侧已经确认，正在等应用宝换票（而非还在等手机确认）
+          if (oauthRedirectSeen) state.progress = 'finalizing';
           const cookies = await ses.cookies.get({}).catch(() => []);
           const payload = extractOauthCredentials(cookies);
+          if (!payload && oauthHttpError >= 400) {
+            cleanup();
+            return {
+              status: 'error',
+              retryable: false,
+              message: friendlyOauthHttpError(oauthHttpError),
+            };
+          }
+          if (!payload && oauthStartedAt && Date.now() - oauthStartedAt > 45000) {
+            cleanup();
+            return {
+              status: 'error',
+              message: '应用宝换票回调超过 45 秒仍未返回登录凭证，可能被风控拦截或网络异常，请稍后重试',
+            };
+          }
           if (payload) {
             state.progress = 'finalizing';
             const privateFile = path.join(home, `login-private-${Date.now()}-${mySeq}.json`);
@@ -353,5 +394,6 @@ module.exports = {
   resolveHelperBin,
   extractOauthCredentials,
   friendlyError,
+  friendlyOauthHttpError,
   startBrowserQrLogin,
 };
