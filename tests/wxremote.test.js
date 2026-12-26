@@ -29,6 +29,13 @@ if (cmd === 'login' && args[1] === 'get-qr') {
 if (cmd === 'login' && args[1] === 'check-qr') {
   return out({ ok: true, data: { status: 'confirmed', nick_name: '小明', openid: 'openid-1' } });
 }
+if (cmd === 'login') {
+  const file = opt('--qr-out');
+  if (file) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')); }
+  if (mode === 'login_ok') return setTimeout(() => out({ ok: true, data: { nick_name: '长连号', openid: 'oid-9' } }), 200);
+  if (mode === 'login_expired') return setTimeout(() => out({ ok: false, error: { code: 'session_expired', message: 'expired' } }), 100);
+  return setTimeout(() => out({ ok: true, data: { nick_name: 'late', openid: 'x' } }), 15000);
+}
 if (cmd === 'download') {
   if (mode === 'not_logged_in') {
     out({ ok: false, error: { code: 'not_logged_in', message: '尚未登录' } });
@@ -152,6 +159,38 @@ test('downloadPackages 收集下载好的 wxapkg 并主包优先排序；未登�
       () => ctx.withMode('not_logged_in', () => wxremote.downloadPackages(appid, { bin: ctx.bin, dataDir: ctx.dataDir, outDir: outRoot })),
       (err) => err.code === 'WX_LOGIN_REQUIRED',
     );
+  } finally {
+    fs.rmSync(ctx.base, { recursive: true, force: true });
+  }
+});
+
+test('startQrLogin 用同一个 wx-dump login 进程完成二维码与确认（不拆分 check-qr）', async () => {
+  const ctx = setup();
+  try {
+    const qr = await ctx.withMode('login_ok', () => wxremote.startQrLogin({ bin: ctx.bin, dataDir: ctx.dataDir, waitSec: 60 }));
+    assert.ok(qr.qrDataUrl.startsWith('data:image/png;base64,'));
+    const r = await qr.result;
+    assert.deepEqual(r, { status: 'confirmed', nickName: '长连号', openid: 'oid-9' });
+    const calls = fs.readFileSync(ctx.logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((a) => a[0] === 'login');
+    assert.equal(calls.length, 1); // 只有一次 login 调用，没有跨进程 check-qr
+    assert.ok(calls[0].includes('--no-terminal'));
+    assert.ok(!calls[0].includes('get-qr') && !calls[0].includes('check-qr'));
+  } finally {
+    fs.rmSync(ctx.base, { recursive: true, force: true });
+  }
+});
+
+test('startQrLogin 过期返回 expired；主动取消返回 cancelled 并结束子进程', async () => {
+  const ctx = setup();
+  try {
+    const expired = await ctx.withMode('login_expired', () => wxremote.startQrLogin({ bin: ctx.bin, dataDir: ctx.dataDir, waitSec: 60 }));
+    const r1 = await expired.result;
+    assert.equal(r1.status, 'expired');
+
+    const hanging = await ctx.withMode('login_hang', () => wxremote.startQrLogin({ bin: ctx.bin, dataDir: ctx.dataDir, waitSec: 60 }));
+    hanging.cancel();
+    const r2 = await hanging.result;
+    assert.equal(r2.status, 'cancelled');
   } finally {
     fs.rmSync(ctx.base, { recursive: true, force: true });
   }

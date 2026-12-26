@@ -229,6 +229,19 @@ function currentState() {
   };
 }
 
+// 软件内扫码登录会话：必须让 wx-dump login 单进程持续轮询到确认并保存账号
+const wxLoginSessions = new Map();
+let wxLoginSeq = 0;
+
+function cancelAllWxLogins() {
+  for (const rec of wxLoginSessions.values()) {
+    if (!rec.outcome) {
+      rec.outcome = { status: 'cancelled' };
+      try { rec.handle.cancel(); } catch { /* ignore */ }
+    }
+  }
+}
+
 function registerIpc() {
   ipcMain.handle('app:state', async () => ({ ok: true, ...currentState() }));
 
@@ -491,14 +504,54 @@ function registerIpc() {
 
   wrapHandler('wx:remoteLogin', async () => {
     if (!wxremote.isAvailable()) throw new AppError('WX_DUMP_MISSING', '当前版本缺少微信下载组件 wx-dump');
+    // 已登录（含本机持久化保存的登录态）：直接复用，不再弹二维码
     const status = await wxremote.accountStatus({ dataDir: store.dataDir });
-    if (status.loggedIn) return { loggedIn: true, account: status.account || null };
-    const qr = await wxremote.beginLogin({ dataDir: store.dataDir });
-    return { loggedIn: false, ...qr };
+    if (status.loggedIn) {
+      cancelAllWxLogins();
+      return { loggedIn: true, account: status.account || null };
+    }
+    cancelAllWxLogins();
+    const handle = await wxremote.startQrLogin({ dataDir: store.dataDir, waitSec: 240 });
+    const gen = ++wxLoginSeq;
+    const rec = { gen, handle, outcome: null };
+    wxLoginSessions.set(gen, rec);
+    while (wxLoginSessions.size > 12) wxLoginSessions.delete(wxLoginSessions.keys().next().value);
+    handle.result.then(
+      (out) => { rec.outcome = out || { status: 'error', message: '登录结果未知' }; },
+      (err) => { rec.outcome = { status: 'error', message: (err && err.message) || String(err) }; },
+    );
+    return { loggedIn: false, gen, qrDataUrl: handle.qrDataUrl, expiresIn: handle.expiresIn };
   });
 
-  wrapHandler('wx:remoteLoginPoll', async ({ session }) => {
-    return await wxremote.checkLogin(session, { dataDir: store.dataDir, wait: 1 });
+  wrapHandler('wx:remoteLoginPoll', async ({ gen }) => {
+    const rec = wxLoginSessions.get(Number(gen) || 0);
+    if (!rec) return { status: 'idle' };
+    return rec.outcome || { status: 'waiting' };
+  });
+
+  wrapHandler('wx:remoteLoginCancel', async ({ gen }) => {
+    if (gen !== undefined && gen !== null) {
+      const rec = wxLoginSessions.get(Number(gen) || 0);
+      if (rec && !rec.outcome) {
+        rec.outcome = { status: 'cancelled' };
+        try { rec.handle.cancel(); } catch { /* ignore */ }
+      }
+    } else {
+      cancelAllWxLogins();
+    }
+    return { cancelled: true };
+  });
+
+  // 从 FlashNest 的微信缓存列表里移除一项（不改动微信自身的缓存目录）
+  wrapHandler('wx:removeCacheEntry', async ({ appid }) => {
+    if (typeof appid !== 'string' || !appid) throw new AppError('INVALID_INPUT', '缺少小游戏 appid');
+    const cached = wxgame.loadScanCache(store.dataDir);
+    if (!cached || !Array.isArray(cached.games)) return { removed: false };
+    const games = cached.games.filter((g) => g && g.appid !== appid);
+    if (games.length === cached.games.length) return { removed: false };
+    const next = { ...cached, games };
+    wxgame.saveScanCache(store.dataDir, next);
+    return { removed: true, scan: wxDecorateScan(next) };
   });
 
   /** 把 wx-dump 从微信平台下载的 *.wxapkg 解包入库（走 worker，不卡界面）。 */
@@ -813,6 +866,7 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    cancelAllWxLogins();
     if (loginKeeper) loginKeeper.flush().catch(() => {});
     try {
       session.fromPartition(ONLINE_PARTITION).cookies.flushStore().catch(() => {});

@@ -499,6 +499,7 @@ window.__WXGAME__ = ${cfg};
   })();
 })();
 </script>
+<script src="/wxgame-runtime/keyjoy.js"></script>
 <script src="/wxgame-runtime/shim.js"></script>
 <script src="/wxgame-runtime/runtime.js"></script>
 <script>window.__WXGAME_RUNTIME__.start();</script>

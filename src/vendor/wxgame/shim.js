@@ -922,79 +922,38 @@
     w: 1, s: 2, a: 4, d: 8, W: 1, S: 2, A: 4, D: 8,
   };
   function bindKeyJoystick() {
-    let mask = 0;
-    let active = false;
-    let mode = 'hub'; // 'native' = 主进程注入真实触摸；'hub' = 页面内合成兜底
-    let ox = 0, oy = 0, tx = 0, ty = 0;
-    let timer = 0;
-    const useNative = !!(W.__wxplayInput && typeof W.__wxplayInput.probe === 'function'); // 只检查预加载是否存在，实际注入由主进程校验
-    const bridge = useNative ? W.__wxplayInput : null;
-    const TOUCH_ID = 1;
-    const KEEP_MS = 90;
-    const mkTouch = (x, y) => ({ identifier: TOUCH_ID, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, force: 1 });
+    // 手势状态机在 /wxgame-runtime/keyjoy.js（纯函数、可单测）：
+    //  - 吞掉方向/WASD 键，避免游戏自带键盘监听与触摸摇杆同时驱动（斜向抢键的根源）；
+    //  - 每次方向变化抬手后从屏幕中心重新落指直线拖动，不跨象限拽动触点；
+    //  - 优先走主进程 Input.dispatchTouchEvent 真实触摸注入（探针确认可用后启用），不可用退回页面合成触摸。
+    const bridge = (W.__wxplayInput && typeof W.__wxplayInput.probe === 'function') ? W.__wxplayInput : null;
+    let nativeOk = false;
+    if (bridge) {
+      try { bridge.probe().then((ok) => { nativeOk = ok === true; }).catch(() => {}); } catch (e) { nativeOk = false; }
+    }
+    const mkTouch = (x, y) => ({ identifier: 1, pageX: x, pageY: y, clientX: x, clientY: y, screenX: x, screenY: y, force: 1 });
     const hubFire = (type, x, y) => {
       const t = mkTouch(x, y);
       hub.emit('touch' + type, {
-        touches: (type === 'end' || type === 'cancel') ? [] : [t],
+        touches: type === 'end' ? [] : [t],
         changedTouches: [t],
         timeStamp: Date.now(),
       });
     };
-    const emit = (type, x, y) => {
-      if (mode === 'native') {
-        try { bridge.touch(type, x, y); return; } catch (e) { mode = 'hub'; }
+    const emit = (phase, x, y) => {
+      const type = phase === 'end' ? 'end' : phase;
+      if (nativeOk && bridge) {
+        try { bridge.touch(type, x, y); return; } catch (e) { nativeOk = false; }
       }
       hubFire(type, x, y);
     };
-    const place = () => {
-      const w = Math.max(1, W.innerWidth);
-      const h = Math.max(1, W.innerHeight);
-      const radius = Math.max(36, Math.round(Math.min(w, h) * 0.16));
-      let dx = (mask & 8 ? 1 : 0) - (mask & 4 ? 1 : 0);
-      let dy = (mask & 2 ? 1 : 0) - (mask & 1 ? 1 : 0);
-      if (dx && dy) { dx *= Math.SQRT1_2; dy *= Math.SQRT1_2; } // 斜向 45°，长度保持 radius
-      ox = Math.round(w * 0.5);
-      oy = Math.round(h * 0.5);
-      tx = Math.round(ox + dx * radius);
-      ty = Math.round(oy + dy * radius);
-    };
-    const stopLoop = () => { if (timer) { clearInterval(timer); timer = 0; } };
-    const tick = () => { if (mask) emit('move', tx, ty); };
-    const sync = () => {
-      if (!mask) {
-        stopLoop();
-        if (active) { active = false; emit('end', tx, ty); mode = 'hub'; }
-        return;
-      }
-      place();
-      if (!active) {
-        active = true;
-        mode = useNative ? 'native' : 'hub';
-        emit('start', ox, oy); // 手指按在屏幕中心
-        emit('move', Math.round(ox + (tx - ox) * 0.5), Math.round(oy + (ty - oy) * 0.5)); // 拖出一半
-        emit('move', tx, ty); // 拖到方向点停住
-        stopLoop();
-        timer = setInterval(tick, KEEP_MS); // 原地保持
-      } else {
-        emit('move', tx, ty); // 加按/松开方向键：手势拖到新方向点
-      }
-    };
-    W.addEventListener('keydown', (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const bit = KEYJOY_BITS[e.key] || 0;
-      if (!bit) return;
-      if (String(e.key).indexOf('Arrow') === 0) e.preventDefault();
-      if (mask & bit) return; // 忽略系统连发的重复 keydown
-      mask |= bit;
-      sync();
-    }, true);
-    W.addEventListener('keyup', (e) => {
-      const bit = KEYJOY_BITS[e.key] || 0;
-      if (!bit || !(mask & bit)) return;
-      mask &= ~bit;
-      sync();
-    }, true);
-    W.addEventListener('blur', () => { if (mask) { mask = 0; sync(); } });
+    if (!W.KeyJoy) return;
+    const ctrl = W.KeyJoy.createJoystick({
+      target: W,
+      emit,
+      getSize: () => ({ w: W.innerWidth || 800, h: W.innerHeight || 600 }),
+    });
+    ctrl.bind(W);
   }
 
   // ---------------------------------------------------------------------------

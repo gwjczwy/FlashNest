@@ -34,7 +34,9 @@ contextBridge.exposeInMainWorld('flashnest', {
   wxDownload: (appid, orientation, meta) => invoke('wx:download', { appid, orientation, ...(meta || {}) }),
   wxRemoteAccount: () => invoke('wx:remoteAccount'),
   wxRemoteLogin: () => invoke('wx:remoteLogin'),
-  wxRemoteLoginPoll: (session) => invoke('wx:remoteLoginPoll', { session }),
+  wxRemoteLoginPoll: (gen) => invoke('wx:remoteLoginPoll', { gen }),
+  wxRemoteLoginCancel: (gen) => invoke('wx:remoteLoginCancel', { gen }),
+  wxRemoveCacheEntry: (appid) => invoke('wx:removeCacheEntry', { appid }),
   onSniffFound: (callback) => {
     const listener = (_event, item) => callback(item);
     ipcRenderer.on('sniff:found', listener);

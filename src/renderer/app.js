@@ -385,7 +385,7 @@
     if (!host) return;
     const games = state.games;
     const hasGames = games.length > 0;
-    const recent = recentGames(games).slice(0, 5);
+    const recent = recentGames(games).slice(0, 6);
     const size = sizeParts(state.stats.totalBytes);
     const playCount = games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0);
 
@@ -483,14 +483,15 @@
 
   function recentItemHtml(game) {
     const cover = coverSrc(game);
-    const meta = game.playCount > 0 ? `启动 ${game.playCount} 次` : '还没启动';
-    return `<button class="recent-item" data-action="play" data-id="${escapeHtml(game.id)}" type="button" title="启动 ${escapeHtml(game.title)}">
-      <span class="recent-cover" style="background-image:url('${escapeHtml(cover)}')">
-        <span class="recent-play">${icon('play', 24)}</span>
+    const meta = game.playCount > 0 ? `玩过 ${game.playCount} 次` : '还没玩过';
+    return `<article class="recent-item entry-row" data-action="play" data-id="${escapeHtml(game.id)}" title="点击启动 ${escapeHtml(game.title)}">
+      <span class="entry-icon" style="background-image:url('${escapeHtml(cover)}')"></span>
+      <span class="entry-info">
+        <span class="entry-title"><span class="entry-title-text">${escapeHtml(game.title)}</span></span>
+        <span class="entry-meta">${meta} · ${escapeHtml(game.category || '其他')}</span>
       </span>
-      <span class="recent-title">${escapeHtml(game.title)}</span>
-      <span class="recent-meta">${meta}</span>
-    </button>`;
+      <button class="entry-del-btn" data-action="delete" data-id="${escapeHtml(game.id)}" type="button" title="删除游戏" aria-label="删除 ${escapeHtml(game.title)}">${icon('trash', 15)}</button>
+    </article>`;
   }
 
   async function handleHeroSearch() {
@@ -1025,38 +1026,18 @@
 
   function gameCardHtml(game) {
     const cover = coverSrc(game);
-    const playLabel = game.playCount > 0 ? `启动 ${game.playCount} 次` : '还没启动';
+    const playLabel = game.playCount > 0 ? `玩过 ${game.playCount} 次` : '还没玩过';
     const siteName = (game.source && game.source.siteName) || '本地';
     const missing = game.exists === false;
-    const menuOpen = state.openMenuId === game.id;
-    const recent = game.lastPlayedAt ? `上次 ${formatRelative(game.lastPlayedAt)}` : '保存于 ' + formatRelative(game.createdAt);
-    return `<article class="game-card ${menuOpen ? 'menu-open' : ''} ${missing ? 'missing' : ''}" data-card-id="${escapeHtml(game.id)}">
-      <div class="card-visual" ${missing ? '' : `data-action="play" data-id="${escapeHtml(game.id)}"`}>
-        <div class="card-blur" style="background-image:url('${escapeHtml(cover)}')"></div>
-        <img class="card-icon" src="${escapeHtml(cover)}" alt="" draggable="false">
-        <span class="card-play-overlay">${icon('play', 20)}</span>
-        <span class="card-cat">${escapeHtml(game.category || '其他')}</span>
-        ${game.kind === 'h5' ? '<span class="card-kind">H5</span>' : ''}
-        ${game.kind === 'wxgame' ? '<span class="card-kind wx">WX</span>' : ''}
-        ${missing ? '<span class="missing-badge">文件缺失</span>' : `<button class="fav-btn ${game.favorite ? 'active' : ''}" data-action="fav" data-id="${escapeHtml(game.id)}" type="button" title="${game.favorite ? '取消收藏' : '收藏'}">${icon('heart', 15)}</button>`}
+    const tag = game.kind === 'wxgame' ? 'WX' : (game.kind === 'h5' ? 'H5' : 'SWF');
+    return `<article class="game-card entry-row ${missing ? 'missing' : ''}" data-action="play" data-id="${escapeHtml(game.id)}" title="${missing ? '文件缺失' : '点击打开 ' + escapeHtml(game.title)}">
+      <span class="entry-icon" style="background-image:url('${escapeHtml(cover)}')"></span>
+      <div class="entry-info">
+        <div class="entry-title"><span class="entry-title-text">${escapeHtml(game.title)}</span><span class="entry-kind">${tag}</span></div>
+        <div class="entry-meta">${escapeHtml(siteName)} · ${escapeHtml(formatBytes(game.size))} · ${escapeHtml(playLabel)}${missing ? ' · 文件缺失' : ''}</div>
       </div>
-      <div class="card-body">
-        <h3 class="card-title" title="${escapeHtml(game.title)}">${escapeHtml(game.title)}</h3>
-        <div class="card-meta">
-          <span>${escapeHtml(siteName)}</span><span class="sep"></span><span>${escapeHtml(formatBytes(game.size))}</span><span class="sep"></span><span>${playLabel}</span>
-        </div>
-        <div class="card-foot">
-          <button class="card-play-btn" data-action="play" data-id="${escapeHtml(game.id)}" type="button" ${missing ? 'disabled' : ''}>${icon('play', 12)}${missing ? '文件缺失' : '开始游戏'}</button>
-          <button class="card-more-btn ${menuOpen ? 'active' : ''}" data-action="menu" data-id="${escapeHtml(game.id)}" type="button" title="更多操作">${icon('more', 18)}</button>
-        </div>
-      </div>
-      ${menuOpen ? `<div class="card-menu" data-menu-id="${escapeHtml(game.id)}">
-        <button data-action="guide" data-id="${escapeHtml(game.id)}" type="button">${icon('book', 15)}操作指南</button>
-        <button data-action="rename" data-id="${escapeHtml(game.id)}" type="button">${icon('edit', 15)}重命名 / 改分类</button>
-        <button data-action="reveal" data-id="${escapeHtml(game.id)}" type="button">${icon('folder', 15)}打开文件位置</button>
-        <button class="danger" data-action="delete" data-id="${escapeHtml(game.id)}" type="button">${icon('trash', 15)}删除游戏</button>
-      </div>` : ''}
-      <span class="sr-only">${recent}</span>
+      ${missing ? '' : `<button class="entry-fav-btn ${game.favorite ? 'active' : ''}" data-action="fav" data-id="${escapeHtml(game.id)}" type="button" title="${game.favorite ? '取消收藏' : '收藏'}">${icon('heart', 15)}</button>`}
+      <button class="entry-del-btn" data-action="delete" data-id="${escapeHtml(game.id)}" type="button" title="删除游戏" aria-label="删除 ${escapeHtml(game.title)}">${icon('trash', 15)}</button>
     </article>`;
   }
 
@@ -1133,10 +1114,14 @@
         restore();
         return;
       }
+      for (const k of Object.keys(state.sniffSaved || {})) {
+        if (state.sniffSaved[k] && state.sniffSaved[k].gameId === gameId) delete state.sniffSaved[k];
+      }
       state.modalLocked = false;
       closeModal();
       if (res.state) applyState(res.state);
       else await refreshState();
+      if (state.page === 'online') renderSniffList();
       showToast(res.trashed ? `已移除「${game.title}」，文件已放进回收站` : `已从本地库移除「${game.title}」`, 'success');
     });
   }
@@ -1796,22 +1781,26 @@
     const saving = state.sniffSaving.has(item.id);
     const host = item.host || prettyHost(item.url) || '未知来源';
     const initial = Array.from(host.replace(/^www\./i, ''))[0] || 'F';
-    let actions;
     if (saved) {
-      actions = `<button class="sniff-save saved" data-action="open-saved" data-game-id="${escapeHtml(saved.gameId)}" type="button">${icon('play', 13)}启动</button>
-        <span class="sniff-saved-note"><b>已保存</b> · ${escapeHtml(saved.title || '')}</span>`;
-    } else if (saving) {
-      actions = `<button class="sniff-save" type="button" disabled><span class="mini-spinner"></span>正在保存…</button>`;
-    } else {
-      actions = `<button class="sniff-save" data-action="save-sniff" data-id="${escapeHtml(item.id)}" type="button">${icon('download', 13)}保存到本地</button>`;
+      return `<div class="sniff-item entry-row sniff-row-saved" data-action="open-saved" data-game-id="${escapeHtml(saved.gameId)}" data-sniff-id="${escapeHtml(item.id)}" title="点击启动 ${escapeHtml(saved.title || item.title || host)}">
+        <span class="sniff-thumb entry-icon-flat">${escapeHtml(initial.toUpperCase())}</span>
+        <div class="entry-info">
+          <div class="entry-title"><span class="entry-title-text">${escapeHtml(saved.title || item.title || host)}</span><span class="entry-kind">已保存</span></div>
+          <div class="entry-meta">${escapeHtml(host)} · 点击直接打开</div>
+        </div>
+        <button class="entry-del-btn" data-action="sniff-delete" data-game-id="${escapeHtml(saved.gameId)}" type="button" title="删除游戏" aria-label="删除游戏">${icon('trash', 15)}</button>
+      </div>`;
     }
+    const actions = saving
+      ? `<button class="sniff-save" type="button" disabled><span class="mini-spinner"></span>正在保存…</button>`
+      : `<button class="sniff-save" data-action="save-sniff" data-id="${escapeHtml(item.id)}" type="button">${icon('download', 13)}保存到本地</button>`;
     return `<div class="sniff-item" data-sniff-id="${escapeHtml(item.id)}">
       <div class="sniff-item-main">
         <span class="sniff-thumb">${escapeHtml(initial.toUpperCase())}</span>
         <div class="sniff-info">
           <div class="sniff-name" title="${escapeHtml(item.title || '')}">${escapeHtml(item.title || host)}</div>
           <div class="sniff-host" title="${escapeHtml(item.url)}">${escapeHtml(host)} · ${escapeHtml((item.url.split('/').pop() || '').split('?')[0].slice(0, 28))}</div>
-          <div class="sniff-meta"><span class="tag">SWF</span><span>${item.size > 0 ? escapeHtml(formatBytes(item.size)) : '大小未知'}</span><span>·</span><span>刚刚捕获</span></div>
+          <div class="sniff-meta"><span class="tag">SWF</span><span>${item.size > 0 ? escapeHtml(formatBytes(item.size)) : '大小未知'}</span></div>
         </div>
       </div>
       <div class="sniff-actions">${actions}</div>
@@ -1926,6 +1915,7 @@
       const action = btn.dataset.action;
       if (action === 'save-sniff') await saveSniffedItem(btn.dataset.id);
       else if (action === 'open-saved') await playGame(btn.dataset.gameId);
+      else if (action === 'sniff-delete') openDeleteModal(btn.dataset.gameId);
     });
   }
 
@@ -1955,25 +1945,29 @@
   }
 
   function wxLocalRowHtml(item) {
-    const installed = wxInstalledGame(item.appid) || (item.installed ? { id: item.installedId } : null);
+    const installed = wxInstalledGame(item.appid);
     const meta = [
       item.version ? '版本 ' + item.version : '',
       item.engine || '',
       item.size ? formatBytes(item.size) : '',
-      item.usrSize ? '含运行缓存' : '',
-    ].filter(Boolean).join(' · ');
-    const desc = item.desc || '本机微信缓存的小游戏，已解包到本地即可离线启动。';
-    const action = installed
-      ? `<button class="wx-action-btn ghost" data-wx-action="play" data-id="${escapeHtml(installed.id)}" type="button">${icon('play', 13)}打开</button>`
-      : `<button class="wx-action-btn" data-wx-action="add-local" data-appid="${escapeHtml(item.appid)}" type="button">${icon('plus', 13)}添加到本地</button>`;
-    return `<article class="wx-row">
+    ].filter(Boolean).join(' · ') || '微信小游戏';
+    if (installed) {
+      return `<article class="wx-row entry-row" data-wx-action="play" data-id="${escapeHtml(installed.id)}" title="点击打开 ${escapeHtml(installed.title || item.name)}">
+        ${wxIconHtml(coverSrc(installed) || item.icon, item.name)}
+        <div class="entry-info wx-entry-info">
+          <div class="entry-title"><span class="entry-title-text">${escapeHtml(item.name || installed.title)}</span><span class="wx-tag ok">已保存</span></div>
+          <div class="entry-meta">${escapeHtml(meta)}</div>
+        </div>
+        <button class="entry-del-btn" data-wx-action="delete" data-id="${escapeHtml(installed.id)}" type="button" title="删除游戏" aria-label="删除游戏">${icon('trash', 15)}</button>
+      </article>`;
+    }
+    return `<article class="wx-row entry-row" data-wx-action="add-local" data-appid="${escapeHtml(item.appid)}" title="点击添加到本地库">
       ${wxIconHtml(item.icon, item.name)}
-      <div class="wx-info">
-        <div class="wx-name-row"><span class="wx-name">${escapeHtml(item.name)}</span>${installed ? '<span class="wx-tag ok">已添加</span>' : ''}</div>
-        <div class="wx-desc">${escapeHtml(desc)}</div>
-        <div class="wx-meta">${escapeHtml(meta)}${item.appid ? ` · ${escapeHtml(item.appid)}` : ''}</div>
+      <div class="entry-info wx-entry-info">
+        <div class="entry-title"><span class="entry-title-text">${escapeHtml(item.name)}</span></div>
+        <div class="entry-meta">${escapeHtml(meta)} · 点击添加到本地</div>
       </div>
-      <div class="wx-row-actions">${action}</div>
+      <button class="entry-del-btn" data-wx-action="remove-cache" data-appid="${escapeHtml(item.appid)}" type="button" title="从缓存列表移除（不删微信文件）" aria-label="移除缓存记录">${icon('trash', 15)}</button>
     </article>`;
   }
 
@@ -1984,15 +1978,13 @@
       game.size ? formatBytes(game.size) : '',
       game.playCount ? `玩过 ${game.playCount} 次` : '',
     ].filter(Boolean).join(' · ');
-    const desc = game.description || '已保存到本地的微信小游戏，离线也能直接打开。';
-    return `<article class="wx-row">
+    return `<article class="wx-row entry-row" data-wx-action="play" data-id="${escapeHtml(game.id)}" title="点击打开 ${escapeHtml(game.title)}">
       ${wxIconHtml(coverSrc(game), game.title)}
-      <div class="wx-info">
-        <div class="wx-name-row"><span class="wx-name">${escapeHtml(game.title || '微信小游戏')}</span><span class="wx-tag ok">已保存</span></div>
-        <div class="wx-desc">${escapeHtml(desc)}</div>
-        <div class="wx-meta">${escapeHtml(meta)}${game.appid ? ` · ${escapeHtml(game.appid)}` : ''}</div>
+      <div class="entry-info wx-entry-info">
+        <div class="entry-title"><span class="entry-title-text">${escapeHtml(game.title || '微信小游戏')}</span><span class="wx-tag ok">已保存</span></div>
+        <div class="entry-meta">${escapeHtml(meta)}</div>
       </div>
-      <div class="wx-row-actions"><button class="wx-action-btn" data-wx-action="play" data-id="${escapeHtml(game.id)}" type="button">${icon('play', 13)}打开</button></div>
+      <button class="entry-del-btn" data-wx-action="delete" data-id="${escapeHtml(game.id)}" type="button" title="删除游戏" aria-label="删除 ${escapeHtml(game.title)}">${icon('trash', 15)}</button>
     </article>`;
   }
 
@@ -2058,42 +2050,37 @@
   }
 
   function wxResultRowHtml(item) {
-    const installed = wxInstalledGame(item.appid) || (item.status === 'installed' && item.installedId ? { id: item.installedId } : null);
+    const installed = wxInstalledGame(item.appid);
     const busy = !!state.wxBusy[item.appid];
     const q = state.wxSearchQuery;
-    let button = '';
     const tags = [];
-    if (installed) {
-      button = `<button class="wx-action-btn ghost" data-wx-action="play" data-id="${escapeHtml(installed.id)}" type="button">${icon('play', 13)}打开</button>`;
-      tags.push('<span class="wx-tag ok">已添加</span>');
-    } else if (item.status === 'local') {
-      button = `<button class="wx-action-btn" data-wx-action="add-local" data-appid="${escapeHtml(item.appid)}" type="button">${icon('plus', 13)}添加到本地</button>`;
-      tags.push('<span class="wx-tag blue">本机已有缓存</span>');
-    } else {
-      button = `<button class="wx-action-btn" data-wx-action="download" data-appid="${escapeHtml(item.appid)}" type="button" ${busy ? 'disabled' : ''}>${busy ? '<span class="spinner"></span>下载中…' : icon('download', 13) + '下载'}</button>`;
+    if (installed) tags.push('<span class="wx-tag ok">已保存</span>');
+    for (const t of (item.tags || []).slice(0, 2)) {
+      tags.push(`<span class="wx-tag cat">${escapeHtml(t)}</span>`);
     }
-    for (const t of item.tags || []) {
-      if (t && !tags.some((x) => x.includes('>' + escapeHtml(t) + '<'))) tags.push(`<span class="wx-tag cat">${escapeHtml(t)}</span>`);
-    }
-    const iconUrl = item.icon || (item.status === 'local' && (state.wxScan && state.wxScan.games.find((g) => g.appid === item.appid) || {}).icon) || '';
-    const isMac = (state.appInfo && state.appInfo.platform) === 'darwin';
-    const hasRemote = !!(state.appInfo && state.appInfo.wxRemote);
-    const desc = item.desc || (item.status === 'local'
-      ? '本机微信已缓存这个小游戏，可直接添加到本地库离线运行。'
-      : (hasRemote
-        ? '微信小游戏。点「下载」后在软件内扫码登录微信，直接从微信平台下载代码包到本地库，无需打开微信。'
-        : (isMac
-          ? '微信小游戏。点「下载」后会打开微信，请在微信里搜索并打开一次这个游戏，代码包会自动导入本地库里。'
-          : '微信小游戏，点「下载」后会由本机微信拉取代码包并保存到本地库。')));
+    const iconUrl = item.icon || '';
     const meta = [item.appid, item.pkgNote || ''].filter(Boolean).join(' · ');
-    return `<article class="wx-row wx-result-row">
-      ${wxIconHtml(iconUrl, item.name)}
-      <div class="wx-info">
-        <div class="wx-name-row"><span class="wx-name">${wxHighlight(item.name, q)}</span>${tags.join('')}</div>
-        <div class="wx-desc">${wxHighlight(desc, q)}</div>
-        <div class="wx-meta">${escapeHtml(meta)}</div>
+    const iconHtml = wxIconHtml(iconUrl, item.name);
+    if (installed) {
+      return `<article class="wx-row entry-row" data-wx-action="play" data-id="${escapeHtml(installed.id)}" title="点击打开 ${escapeHtml(installed.title || item.name)}">
+        ${iconHtml}
+        <div class="entry-info wx-entry-info">
+          <div class="entry-title"><span class="entry-title-text">${wxHighlight(item.name, q)}</span>${tags.join('')}</div>
+          <div class="entry-meta">${escapeHtml(meta)}</div>
+        </div>
+        <button class="entry-del-btn" data-wx-action="delete" data-id="${escapeHtml(installed.id)}" type="button" title="删除游戏" aria-label="删除游戏">${icon('trash', 15)}</button>
+      </article>`;
+    }
+    const isLocal = item.status === 'local';
+    const act = isLocal ? 'add-local' : 'download';
+    const hint = busy ? '<span class="spinner sm"></span>' : `<span class="entry-hint">${isLocal ? '点击添加' : '点击下载'}</span>`;
+    return `<article class="wx-row entry-row" data-wx-action="${act}" data-appid="${escapeHtml(item.appid)}" title="${isLocal ? '点击添加到本地库' : '点击下载到本地库'}">
+      ${iconHtml}
+      <div class="entry-info wx-entry-info">
+        <div class="entry-title"><span class="entry-title-text">${wxHighlight(item.name, q)}</span>${tags.join('')}</div>
+        <div class="entry-meta">${escapeHtml(meta)}</div>
       </div>
-      <div class="wx-row-actions">${button}</div>
+      <span class="entry-right-hint">${hint}</span>
     </article>`;
   }
 
@@ -2239,14 +2226,14 @@
       <button class="modal-close" data-close type="button" aria-label="关闭">${icon('close', 15)}</button>
       <div class="modal-body">
         <span class="modal-kicker">${icon('wechat', 12)} 软件内下载</span>
-        <h2 class="modal-title">扫码登录微信</h2>
-        <p class="modal-desc">用手机微信扫描下面的二维码并确认登录。登录只用于从微信平台下载「${escapeHtml(name)}」到本地库，账号信息只保存在本机应用数据目录。</p>
+        <h2 class="modal-title">扫码登录微信（只需一次）</h2>
+        <p class="modal-desc">用手机微信扫码并在手机上点「确认」。确认后窗口会自动关闭并开始下载「${escapeHtml(name)}」。登录凭证只保存在本机应用数据目录，之后下载直接复用、不用再扫码，也不需要打开电脑微信客户端。</p>
         <div class="wx-qr-box">
           ${qrDataUrl
             ? `<img class="wx-qr-img" src="${qrDataUrl}" alt="微信登录二维码" />`
             : '<div class="wx-qr-empty">二维码生成中…</div>'}
         </div>
-        <div class="parse-note">${icon('info', 14)}<span id="wx-login-status">请用手机微信扫码…</span></div>
+        <div class="parse-note">${icon('info', 14)}<span id="wx-login-status">请用手机微信扫码并确认…</span></div>
         <div class="modal-actions">
           <button class="btn btn-ghost" data-close type="button">取消</button>
           <button class="btn btn-primary" data-wx-login-refresh type="button">刷新二维码</button>
@@ -2254,76 +2241,104 @@
       </div>`, 'wx-login-modal');
   }
 
-  /** 软件内扫码登录：返回 Promise<boolean>，关闭弹窗/取消时返回 false。 */
+  function openWxProgressModal(name, text) {
+    openModal(`
+      <div class="modal-body">
+        <span class="modal-kicker">${icon('wechat', 12)} 软件内下载</span>
+        <h2 class="modal-title">${escapeHtml(name)}</h2>
+        <div class="wx-progress-box"><span class="spinner"></span><span id="wx-progress-text">${escapeHtml(text || '正在从微信平台下载代码包…')}</span></div>
+        <p class="modal-desc">主包和全部分包会从微信平台拉取并自动解包入库，可能需要几十秒，请稍候。完成后会自动打开游戏。</p>
+      </div>`, 'wx-progress-modal');
+  }
+
+  function closeWxProgressModal() {
+    const root = $('#modal-root');
+    if (root && root.querySelector('.wx-progress-modal')) closeModal();
+  }
+
+  /** 软件内扫码登录（单进程长连接轮询）：返回 Promise<boolean>，关闭弹窗/取消时返回 false。 */
   function wxRemoteLoginFlow(name) {
     return new Promise((resolve) => {
-      let session = '';
-      let expiry = 0;
       let stopped = false;
+      let attempt = 0;
+      let currentGen = 0;
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const isOpen = () => !!document.querySelector('#modal-root .wx-login-modal');
       const setStatus = (text) => { const el = $('#wx-login-status'); if (el) el.textContent = text; };
       const finish = (ok) => {
         if (stopped) return;
         stopped = true;
+        if (!ok && currentGen) api.wxRemoteLoginCancel(currentGen).catch(() => {});
         resolve(ok);
       };
-      const begin = async () => {
+      const stopByClose = () => {
+        if (stopped) return;
+        stopped = true;
+        if (currentGen) api.wxRemoteLoginCancel(currentGen).catch(() => {});
+        resolve(false);
+      };
+
+      const run = async () => {
+        const myAttempt = ++attempt;
         setStatus('正在生成二维码…');
         let res = null;
         try { res = await api.wxRemoteLogin(); } catch { res = null; }
+        if (stopped || myAttempt !== attempt) return;
         if (!res || !res.ok) {
           showToast((res && res.error && res.error.message) || '获取微信登录二维码失败', 'error');
-          return false;
+          finish(false);
+          return;
         }
-        if (res.loggedIn) { finish(true); return true; }
-        session = res.session || '';
-        expiry = Date.now() + (Number(res.expiresIn) || 240) * 1000;
+        if (res.loggedIn) {
+          stopped = true;
+          currentGen = 0;
+          resolve(true); // 复用已保存的登录态，无需弹窗
+          return;
+        }
+        currentGen = res.gen;
         openWxLoginModal(name, res.qrDataUrl || '');
         const refreshBtn = $('#modal-root [data-wx-login-refresh]');
         if (refreshBtn) refreshBtn.addEventListener('click', () => {
           if (stopped) return;
-          stopped = true;
-          // 重新开始一轮登录流程（弹窗保持打开，直到新一轮替换二维码）
-          resolve(wxRemoteLoginFlow(name));
+          if (currentGen) api.wxRemoteLoginCancel(currentGen).catch(() => {});
+          currentGen = 0;
+          run(); // attempt 自增，旧轮询循环自动退出，不会叠加多个轮询器
         });
-        return true;
-      };
-      (async () => {
-        let ok = false;
-        try { ok = await begin(); } catch { ok = false; }
-        if (stopped) return;
-        if (!ok || !session) { if (!session) finish(false); return; }
-        while (!stopped) {
-          if (!isOpen()) { finish(false); return; }
-          if (Date.now() > expiry) {
-            setStatus('二维码已过期，请点「刷新二维码」');
-            await wait(800);
-            continue;
-          }
-          let res = null;
-          try { res = await api.wxRemoteLoginPoll(session); } catch { res = null; }
-          if (stopped) return;
-          if (!isOpen()) { finish(false); return; }
-          const status = (res && res.status) || '';
+
+        while (!stopped && myAttempt === attempt) {
+          if (!isOpen()) { stopByClose(); return; }
+          let p = null;
+          try { p = await api.wxRemoteLoginPoll(currentGen); } catch { p = null; }
+          if (stopped || myAttempt !== attempt) return;
+          if (!isOpen()) { stopByClose(); return; }
+          const status = (p && p.status) || '';
           if (status === 'confirmed') {
-            setStatus(`登录成功${res.nickName ? '（' + res.nickName + '）' : ''}，正在下载…`);
-            await wait(350);
+            setStatus(`登录成功${p.nickName ? '（' + p.nickName + '）' : ''}，马上开始下载…`);
+            currentGen = 0;
+            await wait(250);
+            if (stopped || myAttempt !== attempt) return;
+            state.modalLocked = false;
             closeModal();
-            finish(true);
+            stopped = true;
+            resolve(true);
             return;
           }
-          if (status === 'scanned') setStatus('已扫码，请在手机上确认登录…');
-          else if (status === 'waiting') setStatus('请用手机微信扫码登录（登录后自动开始下载）');
-          else if (status === 'expired' || status === 'cancelled') {
-            setStatus('二维码已过期，请点「刷新二维码」');
-            session = '';
-            finish(false);
+          if (status === 'waiting') {
+            setStatus('等待扫码…（扫码并在手机上确认后会自动跳转下载）');
+          } else if (status === 'expired' || status === 'cancelled') {
+            setStatus('二维码已过期或被取消，请点「刷新二维码」重新扫码');
+            return; // 保留弹窗与刷新按钮，不结束整个下载流程
+          } else if (status === 'error') {
+            setStatus('登录失败：' + ((p && p.message) || '网络异常') + '，可点「刷新二维码」重试');
+            return;
+          } else if (status === 'idle') {
+            setStatus('登录会话已失效，请点「刷新二维码」');
             return;
           }
-          await wait(500);
+          await wait(600);
         }
-      })();
+      };
+      run();
     });
   }
 
@@ -2336,23 +2351,33 @@
     const hasRemote = !!(state.appInfo && state.appInfo.wxRemote);
     state.wxBusy[appid] = true;
     if (!hasRemote && isMac) openWxMacWaitModal(name);
-    else showToast(hasRemote ? '正在从微信平台下载这个小游戏，可能弹出扫码登录…' : '正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
+    else if (hasRemote) openWxProgressModal(name, '正在连接微信平台，准备下载完整代码包…');
+    else showToast('正在通过本机微信下载这个小游戏，可能需要十几秒…', 'info');
     renderWx();
     try {
       const orientation = item && item.orientation === 'portrait' ? 1 : item && item.orientation === 'landscape' ? 0 : undefined;
       const meta = { name, icon: (item && item.icon) || '' };
       let res = await api.wxDownload(appid, orientation, meta);
       if (res && !res.ok && res.error && res.error.code === 'WX_LOGIN_REQUIRED' && hasRemote) {
-        closeWxWaitModal();
-        showToast('需要扫码登录微信后下载', 'info');
+        closeWxProgressModal();
         const loggedIn = await wxRemoteLoginFlow(name);
         if (!loggedIn) {
           if (state.page === 'wx') renderWx();
           return;
         }
+        openWxProgressModal(name, '登录成功！正在从微信平台下载代码包…');
         res = await api.wxDownload(appid, orientation, meta);
+        // 若凭证刚好在下载时过期，允许再登录重试一次
+        if (res && !res.ok && res.error && res.error.code === 'WX_LOGIN_REQUIRED') {
+          closeWxProgressModal();
+          const again = await wxRemoteLoginFlow(name);
+          if (!again) { if (state.page === 'wx') renderWx(); return; }
+          openWxProgressModal(name, '正在重新下载代码包…');
+          res = await api.wxDownload(appid, orientation, meta);
+        }
       }
       closeWxWaitModal();
+      closeWxProgressModal();
       if (!res || !res.ok) {
         showToast((res && res.error && res.error.message) || '下载小游戏失败', 'error');
         return;
@@ -2366,11 +2391,16 @@
           if (scan && scan.ok) state.wxScan = scan;
         } catch { /* ignore */ }
       }
+      if (state.page === 'wx') { state.wxTab = 'local'; renderWx(); }
+      // 下载完成后直接打开游戏
+      if (res.game && res.game.id) playGame(res.game.id);
     } catch (error) {
       closeWxWaitModal();
+      closeWxProgressModal();
       showToast('下载小游戏时出错：' + (error && error.message ? error.message : '未知错误'), 'error');
     } finally {
       closeWxWaitModal();
+      closeWxProgressModal();
       delete state.wxBusy[appid];
       if (state.page === 'wx') renderWx();
     }
@@ -2441,12 +2471,28 @@
     // 不搜索就不发搜索请求，结果默认留空
   }
 
+  async function wxRemoveCacheFlow(appid) {
+    if (!appid) return;
+    if (state.wxScan && Array.isArray(state.wxScan.games)) {
+      state.wxScan.games = state.wxScan.games.filter((g) => g && g.appid !== appid);
+    }
+    renderWxLocal();
+    try {
+      const res = await api.wxRemoveCacheEntry(appid);
+      if (res && res.ok && res.scan) state.wxScan = res.scan;
+    } catch { /* 本地已先移除 */ }
+    showToast('已从缓存列表移除该记录（微信自身的缓存文件未改动）', 'info');
+  }
+
   function handleWxAction(action, el) {
     if (!action) return;
+    const btn = el && el.tagName === 'BUTTON' ? el : null;
     if (action === 'scan') wxScanFlow($('#wx-scan-btn'));
-    else if (action === 'add-local') wxAddFlow(el.dataset.appid, el);
-    else if (action === 'download') wxDownloadFlow(el.dataset.appid, el);
+    else if (action === 'add-local') wxAddFlow(el.dataset.appid, btn);
+    else if (action === 'download') wxDownloadFlow(el.dataset.appid, btn);
     else if (action === 'play') playGame(el.dataset.id);
+    else if (action === 'delete') openDeleteModal(el.dataset.id);
+    else if (action === 'remove-cache') wxRemoveCacheFlow(el.dataset.appid);
     else if (action === 'switch-cache') { state.wxTab = 'cache'; renderWx(); }
     else if (action === 'switch-local') { state.wxTab = 'local'; renderWx(); }
   }
@@ -2726,6 +2772,7 @@
       else if (action === 'open-online') go('online');
       else if (action === 'import-swf') importSwfFlow();
       else if (action === 'play') playGame(btn.dataset.id);
+      else if (action === 'delete') handleLocalAction('delete', btn.dataset.id, btn);
     });
 
     // 本地页

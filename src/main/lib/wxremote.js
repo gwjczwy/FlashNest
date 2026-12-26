@@ -3,7 +3,7 @@
 /**
  * 软件内下载微信小游戏（电脑端免开微信手动操作）：
  * 复用开源组件 wx-dump（weiguanght/wxapkg-cli 的 vendor/wx-dump，MIT，Rust）的「平台包下载」能力：
- *   1. 微信扫码登录一次（`login get-qr` 拿二维码图 + session，`login check-qr` 轮询状态；账号保存在本应用数据目录里）
+ *   1. 微信扫码登录一次（单进程 `login --wait N --qr-out <png> --no-terminal` 保持同一条设备连接直到确认；账号持久保存在本应用数据目录 `wx-dump/`）
  *   2. 按 AppID 从微信平台拉取主包与全部分包：`download <appid> -o <目录> --json`
  *   3. 返回下载好的 *.wxapkg 列表，由 wxgame.js 解密/解包并入库（wxapkg.js 已支持 V1MMWX）
  *
@@ -16,8 +16,20 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { AppError } = require('./errors');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let loginSeq = 0;
+
+/** 从命令行输出里取出第一个 JSON 对象（wx-dump --json 会带缩进换行）。 */
+function parseJsonOutput(text) {
+  const s = String(text || '');
+  const start = s.indexOf('{');
+  const end = s.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try { return JSON.parse(s.slice(start, end + 1)); } catch { return null; }
+}
 
 const BIN_NAME = process.platform === 'win32' ? 'wx-dump.exe' : 'wx-dump';
 const DEFAULT_TIMEOUT = 20000;
@@ -69,14 +81,7 @@ function runWxDump(args, options = {}) {
       windowsHide: true,
     }, (error, stdout, stderr) => {
       const text = String(stdout || '').trim();
-      let parsed = null;
-      if (text) {
-        const start = text.indexOf('{');
-        const end = text.lastIndexOf('}');
-        if (start >= 0 && end > start) {
-          try { parsed = JSON.parse(text.slice(start, end + 1)); } catch { parsed = null; }
-        }
-      }
+      const parsed = text ? parseJsonOutput(text) : null;
       if (parsed) { resolve(parsed); return; }
       if (error) {
         const msg = String(stderr || error.message || '').trim().slice(0, 300);
@@ -106,6 +111,121 @@ async function accountStatus(options = {}) {
   } catch {
     return { loggedIn: false, account: null };
   }
+}
+
+/**
+ * 启动「单进程长连接」扫码登录：
+ *   wx-dump --json login --wait 240 --qr-out <png> --no-terminal
+ *
+ * 关键点：二维码生成、设备订阅、扫码确认、换取登录态必须发生在同一个 wx-dump 进程里
+ * （wx-dump 源码 Remote::poll 要求 QR 创建到确认使用同一条设备连接）。旧实现每次轮询都
+ * 新起一个 `login check-qr` 进程，扫码确认后软件不会跳转、账号也存不下来。
+ *
+ * 返回 { qrFile, qrDataUrl, expiresIn, result, cancel }：
+ *   result 是一个 Promise，进程退出后 resolve：
+ *     { status: 'confirmed', nickName, openid }  扫码确认并已保存账号
+ *     { status: 'expired', message }             二维码过期/被取消
+ *     { status: 'cancelled' }                    应用主动取消（刷新/关闭弹窗）
+ *     { status: 'error', message }               其它失败
+ */
+async function startQrLogin(options = {}) {
+  const bin = options.bin || resolveWxDumpBin();
+  if (!bin) throw new AppError('WX_DUMP_MISSING', '没有找到 wx-dump 下载组件');
+  const dataDir = options.dataDir || os.tmpdir();
+  const qrDir = path.join(dataDir, 'wx-dump');
+  fs.mkdirSync(qrDir, { recursive: true });
+  // 每次二维码用新文件名，旧图留在目录不删除（遵守不执行 rm/unlink 的约定）
+  const qrFile = path.join(qrDir, `login-qr-${Date.now()}-${++loginSeq}.png`);
+  const home = options.home || remoteHome(dataDir);
+  fs.mkdirSync(home, { recursive: true });
+  const env = {
+    ...process.env,
+    WXAPKG_REMOTE_HOME: home,
+    WXAPKG_LANG: 'zh-Hans',
+  };
+  delete env.NO_COLOR;
+  const waitSec = Math.max(30, Math.min(600, Number(options.waitSec) || 240));
+  const child = spawn(bin, [
+    '--json', 'login',
+    '--wait', String(waitSec),
+    '--qr-out', qrFile,
+    '--no-terminal',
+  ], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+
+  let stdout = '';
+  let stderr = '';
+  let cancelled = false;
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; if (stderr.length > 20000) stderr = stderr.slice(-20000); });
+
+  let exitInfo = null;
+  const exited = new Promise((resolve) => {
+    child.once('error', (error) => { if (!exitInfo) { exitInfo = { spawnError: error }; resolve(exitInfo); } });
+    child.once('close', (code, signal) => { if (!exitInfo) { exitInfo = { code, signal }; resolve(exitInfo); } });
+  });
+
+  const result = exited.then((info) => {
+    if (cancelled) return { status: 'cancelled' };
+    const parsed = parseJsonOutput(stdout);
+    if (parsed && parsed.ok === true) {
+      const data = parsed.data || {};
+      return { status: 'confirmed', nickName: data.nick_name || '', openid: data.openid || '' };
+    }
+    const error = parsed && parsed.error;
+    const code = (error && error.code) || '';
+    const raw = String(stderr || (info && info.spawnError && info.spawnError.message) || '').trim();
+    const message = (error && error.message) || raw.slice(0, 240) || '微信登录失败';
+    if (code === 'session_expired' || code === 'not_logged_in' || /expired|cancelled|过期|取消/i.test(message)) {
+      return { status: 'expired', message };
+    }
+    return { status: 'error', message };
+  });
+
+  // 等 wx-dump 把二维码图片写完整（写完才弹窗；进程提前退出说明出错）
+  const readyDeadline = Date.now() + (Number(options.readyTimeoutMs) || 30000);
+  let lastSize = -1;
+  let ready = false;
+  while (Date.now() < readyDeadline) {
+    try {
+      const st = fs.statSync(qrFile);
+      if (st.size > 0 && st.size === lastSize) { ready = true; break; }
+      lastSize = st.size;
+    } catch { lastSize = -1; }
+    if (exitInfo) {
+      // 进程已退出时再确认一次文件（扫码立即确认的极快场景也能拿到图）
+      try { if (fs.statSync(qrFile).size > 0) { ready = true; break; } } catch { /* ignore */ }
+      break;
+    }
+    await sleep(80);
+  }
+  if (!ready) {
+    cancelled = true;
+    try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    const r = await result;
+    throw new AppError('WX_LOGIN_FAILED', (r && r.message) || '获取微信登录二维码失败，请检查网络后重试');
+  }
+
+  let qrDataUrl = '';
+  try {
+    const buf = fs.readFileSync(qrFile);
+    if (buf.length) {
+      let mime = 'image/png';
+      if (buf[0] === 0xff && buf[1] === 0xd8) mime = 'image/jpeg';
+      else if (buf.subarray(0, 4).toString('ascii') === 'GIF8') mime = 'image/gif';
+      qrDataUrl = `data:${mime};base64,${buf.toString('base64')}`;
+    }
+  } catch { qrDataUrl = ''; }
+
+  return {
+    qrFile,
+    qrDataUrl,
+    expiresIn: waitSec,
+    result,
+    cancel() {
+      cancelled = true;
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+    },
+  };
 }
 
 /** 生成登录二维码：返回 { session, qrFile, qrDataUrl, expiresIn } */
@@ -224,6 +344,7 @@ module.exports = {
   accountStatus,
   beginLogin,
   checkLogin,
+  startQrLogin,
   downloadPackages,
   listWxapkgFiles,
 };
