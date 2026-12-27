@@ -19,6 +19,7 @@ const { unwrapSwf, needsMiniclipGate } = require('./swf-unwrap');
 const { detectExternalDeps, resolveExternalSwf, emptySwf } = require('./ext-deps');
 const { parseSwfHeader } = require('./swf');
 const wxgame = require('./wxgame');
+const wxmock = require('./wxmock');
 const wxremote = require('./wxremote');
 
 class LauncherService {
@@ -675,6 +676,15 @@ class LauncherService {
     } catch (error) {
       console.warn('[wxplay] 补齐分包失败:', error && error.message ? error.message : error);
     }
+    // 每次启动前增量同步电脑微信里新下载的分包 .wxapkg 与远程资源缓存（不覆盖 FlashNest 本地存档）
+    try {
+      const syncRes = wxgame.syncLocalCache(this.store, game);
+      if (syncRes && (syncRes.addedSubpackages.length || syncRes.syncedFiles)) {
+        console.log('[wxplay] 已同步本机微信新缓存：分包', syncRes.addedSubpackages.length, '个，资源文件', syncRes.syncedFiles, '个');
+      }
+    } catch (error) {
+      console.warn('[wxplay] 同步本机微信缓存失败:', error && error.message ? error.message : error);
+    }
     const key = 'wxplay:' + game.id;
     const existing = this.playWindows.get(key);
     if (existing && !existing.isDestroyed()) {
@@ -734,7 +744,7 @@ class LauncherService {
         }
         // 兜底：没走垫片 XHR/fetch 的上报 / 登录 / 配置类外网请求（img、sendBeacon、引擎原生请求等），
         // 一律改到本地假后端立即应答，避免加载阶段被外网请求拖住
-        if (!isLocal && WX_MOCK_HOST_RE.test(u.hostname)) {
+        if (!isLocal && (WX_MOCK_HOST_RE.test(u.hostname) || ((details.method === 'GET' || details.method === 'HEAD') && wxmock.shouldMockGameUrl(details.url)))) {
           if (netOn) netLog(`MOCK ${details.id} ${details.url}`);
           callback({ redirectURL: `${localBase}/wxmock?url=${encodeURIComponent(details.url)}` });
           return;

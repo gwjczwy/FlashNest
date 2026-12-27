@@ -332,13 +332,14 @@
       onProgressUpdate(f) { if (typeof f === 'function') progressCbs.push(f); return task; },
       offProgressUpdate(f) { const i = progressCbs.indexOf(f); if (i >= 0) progressCbs.splice(i, 1); return task; },
       abort() { return task; },
+      await() { return Promise.resolve(); },
     };
     const done = (err) => {
       setTimeout(() => { try { err ? o.fail && o.fail(err) : o.success && o.success({ errMsg: 'loadSubpackage:ok' }); o.complete && o.complete(err || { errMsg: 'loadSubpackage:ok' }); } catch (e) { logErr(e); } }, 0);
     };
     if (!sp) { done({ errMsg: 'loadSubpackage:fail subpackage not found: ' + name }); return task; }
     const rootPath = normalize(sp.root || '') + '/game.js';
-    // 代码分包（wasmcode1/wasmcode2）：必须同步就绪，否则 wasm-split 的 signal.wait() 返回时函数表还没填好
+    // 代码分包（wasmcode1/wasmcode2）：代码先同步编译就绪，回调仍异步派发（避免 T = loadSubpackage(...) 赋值前触发重入）
     if (name === 'wasmcode1' || name === 'wasmcode2') {
       if (!subpackageLoaded.has(name)) {
         const code = fetchSync(ROOT + '/' + rootPath);
@@ -348,14 +349,17 @@
         }
       }
       if (subpackageLoaded.has(name)) {
-        const ok = { errMsg: 'loadSubpackage:ok' };
+        // wasm-split 的 U() 依赖 loadSubpackage 回调内同步完成子 wasm 实例化（O=true），
+        // 异步派发会让 redir_* 在子 wasm 尚未就绪时立即重试同一函数表项导致无限递归（栈溢出）。
         try {
-          if (typeof o.success === 'function') o.success(ok);
-          if (typeof o.complete === 'function') o.complete(ok);
+          if (typeof o.success === 'function') o.success({ errMsg: 'loadSubpackage:ok' });
         } catch (e) { logErr(e); }
-        setTimeout(() => progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }), 0);
+        progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} });
+        try { if (typeof o.complete === 'function') o.complete({ errMsg: 'loadSubpackage:ok' }); } catch (e) { logErr(e); }
         return task;
       }
+      done({ errMsg: 'loadSubpackage:fail cannot load ' + rootPath });
+      return task;
     }
     if (subpackageLoaded.has(name)) { progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }); done(null); return task; }
     const s = nativeCreateElement('script');

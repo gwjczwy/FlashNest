@@ -850,7 +850,7 @@
     // 给 weapp-adapter 看的 platform 保持 devtools：它会走「把虚拟 DOM 挂到真实 window/document 上」的分支，
     // 浏览器环境里 window.document 是不可覆盖的，只有 devtools 分支不会触发赋值异常；
     // 引擎插件读的是 getSystemInfoSync().platform，那里返回 mac/windows，走 PC 输入路径。
-    return { brand: 'FlashNest', model: 'PC', system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: 'devtools', memorySize: 4096, abi: 'x64', cpuType: '', deviceAbi: 'x64', benchmarkLevel: 1 };
+    return { brand: 'FlashNest', model: 'PC', system: NATIVE_PLATFORM === 'mac' ? 'macOS' : 'Windows', platform: W.__WXGAME_PC_PLUGIN__ ? NATIVE_PLATFORM : 'devtools', memorySize: 4096, abi: 'x64', cpuType: '', deviceAbi: 'x64', benchmarkLevel: 1 };
   }
   function appBaseInfo() { return { SDKVersion: SDK_VERSION, language: 'zh_CN', version: '8.0.0', theme: 'light', fontSizeSetting: 16, host: { env: 'WeChat' } }; }
   function acctInfo() {
@@ -1239,6 +1239,10 @@
         if (task.aborted) return;
         const hdrs = {};
         resp.headers.forEach((v, k) => { hdrs[k] = v; });
+        if (!hdrs['Set-Cookie'] && hdrs['x-set-cookie']) hdrs['Set-Cookie'] = hdrs['x-set-cookie'];
+        for (const pair of [['authorization', 'Authorization'], ['token', 'Token'], ['sign', 'Sign'], ['cookie', 'Cookie']]) {
+          if (hdrs[pair[0]] && !hdrs[pair[1]]) hdrs[pair[1]] = hdrs[pair[0]];
+        }
         if (task._hr) { try { task._hr({ header: hdrs, statusCode: resp.status }); } catch (e) {} }
         const rt = String(o.responseType || 'text').toLowerCase();
         let data;
@@ -1403,9 +1407,17 @@
       return settle(o, 'show' + kind, null, {});
     };
   }
+  const modalRecent = new Map();
   function showModal(opts) {
     const o = opts || {};
     console.log('[wxgame modal]', o.title || '', o.content || '');
+    const key = String(o.title || '') + '|' + String(o.content || '');
+    const now = Date.now();
+    // 同一弹窗 8 秒内重复弹出（典型为分包缺失导致「加载异常」自动重试）：自动改点「取消」，避免死循环刷弹窗
+    if (now - (modalRecent.get(key) || 0) < 8000) {
+      return settle(o, 'showModal', null, { confirm: false, cancel: true });
+    }
+    modalRecent.set(key, now);
     // 默认按「确定」处理：游戏里的二次确认弹窗直接放行
     return settle(o, 'showModal', null, { confirm: true, cancel: false });
   }
@@ -1415,8 +1427,15 @@
   }
   const emptyFileList = (o) => settle(o, 'choose*', 'chooseImage:fail cancel', {});
 
+  let loginSeq = 0;
   function wxLogin(opts) {
-    return settle(opts, 'login', null, { code: 'flashnest-offline-code', errMsg: 'login:ok' });
+    // 微信真实 code 为 32 位十六进制且单次有效：部分 Unity 游戏会校验格式或拒绝重复 code（重试时报“取码失败”）
+    loginSeq = (loginSeq + 1) % 0xffff;
+    let rand = '';
+    try { const buf = new Uint8Array(13); W.crypto.getRandomValues(buf); for (let i = 0; i < buf.length; i++) rand += buf[i].toString(16).padStart(2, '0'); } catch (e) {}
+    if (rand.length < 26) rand = ('00000000000000000000000000' + Math.floor(Math.random() * 0xffffffff).toString(16)).slice(-26);
+    const code = (rand + loginSeq.toString(16).padStart(6, '0')).slice(0, 32);
+    return settle(opts, 'login', null, { code, errMsg: 'login:ok' });
   }
   function getUserProfile(opts) {
     return settle(opts, 'getUserProfile', null, { userInfo: { nickName: '玩家', avatarUrl: '', gender: 0, country: '', province: '', city: '', language: 'zh_CN' }, rawData: '{}', signature: '' });
@@ -1553,6 +1572,7 @@
     createInnerAudioContext,
     createWebAudioContext() { return NativeAudioContext ? new NativeAudioContext() : null; },
     createVideo(o) {
+      const opts = o || {};
       const v = NativeCreateElement('video');
       v.playsInline = true; v.webkitPlaysInline = true;
       v.style.position = 'absolute'; v.style.left = '0'; v.style.top = '0'; v.style.width = '100%'; v.style.height = '100%';
@@ -1563,24 +1583,48 @@
         get src() { return v.src; }, set src(x) { v.src = resolveUrl(x); if (!x) v.style.display = 'none'; },
         get width() { return v.clientWidth; }, set width(x) { v.style.width = (typeof x === 'number' ? x + 'px' : x); },
         get height() { return v.clientHeight; }, set height(x) { v.style.height = (typeof x === 'number' ? x + 'px' : x); },
-        play() { v.style.display = 'block'; const p = v.play(); if (p && p.catch) p.catch(() => {}); },
-        pause() { v.pause(); }, stop() { v.pause(); v.currentTime = 0; },
+        get x() { return parseFloat(v.style.left) || 0; }, set x(val) { v.style.left = (Number(val) || 0) + 'px'; },
+        get y() { return parseFloat(v.style.top) || 0; }, set y(val) { v.style.top = (Number(val) || 0) + 'px'; },
+        get muted() { return v.muted; }, set muted(val) { v.muted = !!val; },
+        get loop() { return v.loop; }, set loop(val) { v.loop = !!val; },
+        get autoplay() { return v.autoplay; }, set autoplay(val) { v.autoplay = !!val; },
+        get poster() { return v.poster; }, set poster(val) { v.poster = resolveUrl(val || ''); },
+        get volume() { return v.volume; }, set volume(val) { try { v.volume = Math.max(0, Math.min(1, Number(val))); } catch (e) {} },
+        play() { v.style.display = 'block'; const p = v.play(); if (p && p.catch) p.catch(() => {}); return p || Promise.resolve(); },
+        pause() { v.pause(); }, stop() { try { v.pause(); v.currentTime = 0; } catch (e) {} },
         seek(t) { try { v.currentTime = Number(t) || 0; } catch (e) {} },
         requestFullScreen() { try { v.requestFullscreen && v.requestFullscreen(); } catch (e) {} },
         exitFullScreen() { try { document.exitFullscreen && document.exitFullscreen(); } catch (e) {} },
-        showStatusBar() {}, hideStatusBar() {}, destroy() { try { v.pause(); v.remove(); } catch (e) {} },
-        onPlay(f) { v.addEventListener('play', f); }, onPause(f) { v.addEventListener('pause', f); }, onEnded(f) { v.addEventListener('ended', f); },
-        onError(f) { v.addEventListener('error', f); }, onTimeUpdate(f) { v.addEventListener('timeupdate', f); },
-        get onplay() { return v.onplay; }, set onplay(f) { v.onplay = f; },
-        get onpause() { return v.onpause; }, set onpause(f) { v.onpause = f; },
-        get onended() { return v.onended; }, set onended(f) { v.onended = f; },
-        get onerror() { return v.onerror; }, set onerror(f) { v.onerror = f; },
-        get ontimeupdate() { return v.ontimeupdate; }, set ontimeupdate(f) { v.ontimeupdate = f; },
-        get onloadeddata() { return v.onloadeddata; }, set onloadeddata(f) { v.onloadeddata = f; },
-        get onloadedmetadata() { return v.onloadedmetadata; }, set onloadedmetadata(f) { v.onloadedmetadata = f; },
-        onWaiting(f) { v.addEventListener('waiting', f); }, onProgress(f) {}, onLoadedData(f) { v.addEventListener('loadeddata', f); },
-        onLoadedMetadata(f) { v.addEventListener('loadedmetadata', f); },
+        showStatusBar() {}, hideStatusBar() {}, destroy() { try { v.pause(); v.removeAttribute('src'); v.load(); v.remove(); } catch (e) {} },
+        onPlay(f) { v.addEventListener('play', f); return wrap; }, offPlay(f) { v.removeEventListener('play', f); },
+        onPause(f) { v.addEventListener('pause', f); return wrap; }, offPause(f) { v.removeEventListener('pause', f); },
+        onEnded(f) { v.addEventListener('ended', f); return wrap; }, offEnded(f) { v.removeEventListener('ended', f); },
+        onError(f) { v.addEventListener('error', f); return wrap; }, offError(f) { v.removeEventListener('error', f); },
+        onTimeUpdate(f) { v.addEventListener('timeupdate', f); return wrap; }, offTimeUpdate(f) { v.removeEventListener('timeupdate', f); },
+        onWaiting(f) { v.addEventListener('waiting', f); return wrap; }, onProgress(f) {},
+        onLoadedData(f) { v.addEventListener('loadeddata', f); return wrap; },
+        onLoadedMetadata(f) { v.addEventListener('loadedmetadata', f); return wrap; },
       };
+      // Unity 等插件把 video.onplay 当方法调用（loadingVideo.onplay(cb)），其它游戏当属性赋值（video.onplay = cb）：
+      // getter 恒返回“注册回调”的方法（因此永远可调用），setter 记录属性回调并由内部监听触发。
+      const evtPairs = [['onplay', 'play'], ['onpause', 'pause'], ['onended', 'ended'], ['onerror', 'error'],
+        ['ontimeupdate', 'timeupdate'], ['onloadeddata', 'loadeddata'], ['onloadedmetadata', 'loadedmetadata'], ['onwaiting', 'waiting']];
+      for (const pair of evtPairs) {
+        const prop = pair[0]; const evt = pair[1];
+        let propFn = null;
+        v.addEventListener(evt, function (ev) { if (typeof propFn === 'function') { try { propFn(ev); } catch (e) {} } });
+        const method = function (f) { if (typeof f === 'function') v.addEventListener(evt, f); return wrap; };
+        try { Object.defineProperty(wrap, prop, { configurable: true, get() { return method; }, set(f) { propFn = typeof f === 'function' ? f : null; } }); } catch (e) {}
+      }
+      if (opts.width != null) wrap.width = opts.width;
+      if (opts.height != null) wrap.height = opts.height;
+      if (opts.x != null) wrap.x = opts.x;
+      if (opts.y != null) wrap.y = opts.y;
+      if (opts.muted != null) wrap.muted = opts.muted;
+      if (opts.loop != null) wrap.loop = opts.loop;
+      if (opts.poster) wrap.poster = opts.poster;
+      if (opts.src) wrap.src = opts.src;
+      if (opts.autoplay) setTimeout(() => { try { wrap.play(); } catch (e) {} }, 0);
       return wrap;
     },
     loadFont(path) {
@@ -1672,7 +1716,16 @@
     onKeyboardInput(f) { keyHub.on('kbinput', f); }, onKeyboardConfirm(f) { keyHub.on('kbconfirm', f); }, onKeyboardComplete(f) { keyHub.on('kbcomplete', f); },
     offKeyboardInput(f) { keyHub.off('kbinput', f); }, offKeyboardConfirm(f) { keyHub.off('kbconfirm', f); }, offKeyboardComplete(f) { keyHub.off('kbcomplete', f); },
     getUpdateManager() { return updateManager; },
-    getPerformance() { return { now: () => performance.now() }; },
+    getPerformance() {
+      const p = W.performance || {};
+      return {
+        now: () => p.now(),
+        getEntries: () => (p.getEntries ? p.getEntries() : []),
+        getEntriesByType: (t) => (p.getEntriesByType ? p.getEntriesByType(t) : []),
+        getEntriesByName: (n, t) => (p.getEntriesByName ? p.getEntriesByName(n, t) : []),
+        mark() {}, measure() {}, clearMarks() {}, clearMeasures() {},
+      };
+    },
     // WASM 分包（wasmcode1/wasmcode2）同步信号：子包已在本地同步编译好，wait 无需阻塞
     createSignal() { return { wait() {}, notify() {} }; },
     getOpenDataContext() { return openDataContext; },
@@ -1734,12 +1787,28 @@
   // ---------------------------------------------------------------------------
   const MOCK_HOST_RE = /(^|\.)(datanexus\.qq\.com|gravity-engine\.com|flysheep\.com|tencentscf\.com|cdp\.cloud\.unity\.cn|umeng\.com|growingio\.com|thinkingdata\.cn|gameanalytics\.com|appsflyer\.com|adjust\.com)$/i;
   const ASSET_EXT_RE = /\.(png|jpe?g|gif|webp|bmp|mp3|wav|ogg|m4a|aac|mp4|webm|bundle|bin|br|wasm|zip|ttf|otf|woff2?|atlas|plist|skel|dat|unityweb|js|css|html?)$/i;
+  // 各小游戏登录 / 账号 / 存档接口的路径级拦截（只拦 API 路径，不拦同域或静态 CDN 的资源文件）
+  const GAME_MOCK_RES = [
+    /^https?:\/\/gamesapi2\.aslk2018\.com\/v2\//i,
+    /^https?:\/\/wxapp\.sp888\.net\/bricks\//i,
+    /^https?:\/\/cat-match\.easygame2021\.com\/sheep\//i,
+    /^https?:\/\/shu\.easygame2021\.com\//i,
+    /^https?:\/\/satisminigame\.dishudong\.cc\/v1\//i,
+    /^https?:\/\/data\.satisminigame\.dishudong\.cc\//i,
+    /^https?:\/\/prod-zhuadae\.lanfeitech\.com\/api\//i,
+    /^https?:\/\/receiver-kta\.lanfeitech\.com\/sync/i,
+    /^https?:\/\/(?:beta-)?game-account\.easygame2021\.com\/user\//i,
+    /^https?:\/\/[a-z-]*screw-puzzle[a-z-]*\.easygame2021\.com\/sheep\//i,
+    /^https?:\/\/[a-z-]*screw-puzzle[a-z-]*\.easygame2021\.com\/cps\b/i,
+    /^https?:\/\/[^/]+\/maps\/fnlocalmap[^/]*\.map(?:[?#]|$)/i,
+  ];
   function isMockableUrl(raw) {
     let u;
     try { u = new URL(String(raw), location.href); } catch (e) { return false; }
     const host = u.hostname.toLowerCase();
     if (!host || host === location.hostname || host === '127.0.0.1' || host === 'localhost') return false;
     if (MOCK_HOST_RE.test(host)) return true;
+    for (const re of GAME_MOCK_RES) { if (re.test(u.href)) return !ASSET_EXT_RE.test(u.pathname); }
     // 常见接口子域（api. / report. / log. 等）：只拦接口调用，不拦静态资源
     if (/^(api|report|report-api|log|logs|analytics|stat|stats|track|tracker|monitor|metrics|sdk|gateway|passport|login|user|account|pay|service)\./i.test(host)) {
       return !ASSET_EXT_RE.test(u.pathname);
@@ -1912,22 +1981,43 @@
   function isSubWasmPath(p) {
     return /^wasmcode[12]\//i.test(String(p || '').replace(/^\.?\/+/, ''));
   }
+  // 同步取已编译子 wasm Module：优先复用异步预编译结果，未就绪则用服务端同步 brotli 解压 + 同步编译。
+  // 配合主进程 WebAssemblyUnlimitedSyncCompilation 开关，>8MB 子 wasm 也能在主线程同步实例化。
+  function subWasmModuleSync(rel) {
+    const entry = subWasmCache.get(rel);
+    if (entry && entry.state === 'ok' && entry.module) return entry.module;
+    try {
+      let bytes = fetchBrDecompSync(rel);
+      if (!bytes || !looksLikeWasm(bytes)) {
+        const raw = fetchRawSync(GAME_ROOT + '/' + rel.split('/').map(encodeURIComponent).join('/'));
+        if (raw && looksLikeWasm(raw)) bytes = raw;
+      }
+      if (!bytes || !looksLikeWasm(bytes)) return null;
+      const mod = new RealWA.Module(bytes);
+      subWasmCache.set(rel, { state: 'ok', module: mod, promise: Promise.resolve(mod) });
+      if (CFG.debug) dbg('sync compiled subwasm', rel, bytes.length);
+      return mod;
+    } catch (e) {
+      if (CFG.debug) dbg('subWasmModuleSync failed', rel, e && e.message);
+      return null;
+    }
+  }
   function wxInstantiateSync(p, imports) {
     const rel = subWasmRelOf(p);
     if (!rel) return null;
-    const entry = loadSubWasmModule(rel);
-    if (entry.state === 'ok' && entry.module) {
+    const mod = subWasmModuleSync(rel);
+    if (mod) {
       try {
-        const instance = new RealWA.Instance(entry.module, imports);
+        const instance = new RealWA.Instance(mod, imports);
         if (CFG.debug) dbg('WXWebAssembly sync instantiate OK', rel);
-        return syncThenable({ module: entry.module, instance });
+        return syncThenable({ module: mod, instance });
       } catch (e) {
         if (CFG.debug) dbg('WXWebAssembly sync instantiate failed', rel, e && e.message);
-        return null;
       }
     }
+    const entry = loadSubWasmModule(rel);
     if (entry.state === 'pending' && entry.promise) {
-      return entry.promise.then((mod) => ({ module: mod, instance: new RealWA.Instance(mod, imports) }));
+      return entry.promise.then((m) => ({ module: m, instance: new RealWA.Instance(m, imports) }));
     }
     return null;
   }
@@ -1977,6 +2067,18 @@
         if (k in WXWebAssembly) continue;
         try { Object.defineProperty(WXWebAssembly, k, Object.getOwnPropertyDescriptor(RealWA, k)); } catch (e) { try { WXWebAssembly[k] = RealWA[k]; } catch (x) {} }
       }
+      // 兼容微信 WXWebAssembly.Instance 直接传路径字符串（如 new WXWebAssembly.Instance('wasmcode1/xx.br', imports)）
+      const NativeInstance = RealWA.Instance;
+      const WXInstance = function (modOrPath, imports) {
+        if (typeof modOrPath === 'string') {
+          const rel = subWasmRelOf(modOrPath);
+          const mod = rel ? subWasmModuleSync(rel) : null;
+          if (mod) return new NativeInstance(mod, imports);
+        }
+        return new NativeInstance(modOrPath, imports);
+      };
+      WXInstance.prototype = NativeInstance.prototype;
+      WXWebAssembly.Instance = WXInstance;
       WXWebAssembly.__native = RealWA;
     } catch (e) { /* ignore */ }
     W.WXWebAssembly = WXWebAssembly;

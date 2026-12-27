@@ -412,17 +412,23 @@ test('插件声明版本缓存里没有时回退安装并返回警告', async ()
   }
 });
 
-test('添加时完整性检测：缺核心分包或大量分包未缓存直接拦截；少量非核心缺失给警告；已装残缺可补全', async () => {
+test('分包缺失不硬拦截（允许添加带警告）；缺 game.js 主入口才拦截', async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxcomp-'));
   const appid = 'wx9999888877776666';
-  const makeItemRoot = (name, subSpecs, includeNames) => {
+  const makeItemRoot = (name, subSpecs, includeNames, withMain = true) => {
     const root = path.join(base, name);
     const pkgDir = path.join(root, 'packages', appid, '2');
     fs.mkdirSync(pkgDir, { recursive: true });
-    fs.writeFileSync(path.join(pkgDir, '__APP__.wxapkg'), buildWxapkg([
-      ['game.js', '1'],
-      ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
-    ]));
+    if (withMain) {
+      fs.writeFileSync(path.join(pkgDir, '__APP__.wxapkg'), buildWxapkg([
+        ['game.js', '1'],
+        ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
+      ]));
+    } else {
+      fs.writeFileSync(path.join(pkgDir, '__APP__.wxapkg'), buildWxapkg([
+        ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
+      ]));
+    }
     for (const sp of subSpecs) {
       if (!includeNames.includes(sp.name)) continue;
       const r = sp.root.replace(/^\/+|\/+$/g, '');
@@ -435,42 +441,111 @@ test('添加时完整性检测：缺核心分包或大量分包未缓存直接�
   try {
     const store = new Store(path.join(base, 'data'));
     store.init();
-    // 1) 缺 data-package：同步与异步都拦截，不入库
+    // 1) 缺 data-package / wasmcode2 / 大量分包：均允许入库，带 warnings 提示
     const spData = [{ name: 'wasmcode', root: '/wasmcode/' }, { name: 'data-package', root: '/data-package/' }];
     const missingData = makeItemRoot('m1', spData, ['wasmcode']);
-    assert.throws(() => wxgame.installLocalGame({ store, catalog: new Map(), item: missingData }), (e) => e.code === 'WXGAME_INCOMPLETE');
-    await assert.rejects(wxgame.installLocalGameAsync({ store, catalog: new Map(), item: missingData }), (e) => e.code === 'WXGAME_INCOMPLETE');
-    assert.equal(store.getGame(wxgame.wxIdFor(appid)), null);
+    const r1 = wxgame.installLocalGame({ store, catalog: new Map(), item: missingData });
+    assert.equal(r1.duplicate, false);
+    assert.ok(r1.warnings.some((w) => w.includes('data-package')));
+    assert.ok(store.getGame(wxgame.wxIdFor(appid)));
 
-    // 2) 缺 wasmcode2：拦截
-    const missingWasm2 = makeItemRoot('m2', [
-      { name: 'wasmcode', root: '/wasmcode/' }, { name: 'data-package', root: '/data-package/' },
-      { name: 'wasmcode1', root: '/wasmcode1/' }, { name: 'wasmcode2', root: '/wasmcode2/' },
-    ], ['wasmcode', 'data-package', 'wasmcode1']);
-    await assert.rejects(wxgame.installLocalGameAsync({ store, catalog: new Map(), item: missingWasm2 }), (e) => e.code === 'WXGAME_INCOMPLETE' && e.message.includes('wasmcode2'));
-    assert.equal(store.getGame(wxgame.wxIdFor(appid)), null);
-
-    // 3) 缺 >=50% 非核心分包：拦截（模拟羊了个羊 / 再玩亿关卡一半）
     const manySps = Array.from({ length: 6 }, (_, i) => ({ name: `level${i}`, root: `/subpackages/level${i}/` }));
-    const missingHalf = makeItemRoot('m3', manySps, ['level0', 'level1']);
-    assert.throws(() => wxgame.installLocalGame({ store, catalog: new Map(), item: missingHalf }), (e) => e.code === 'WXGAME_INCOMPLETE');
+    const appid2 = 'wx1111222233334444';
+    const appDir2 = path.join(base, 'm3b', 'packages', appid2, '2');
+    fs.mkdirSync(appDir2, { recursive: true });
+    fs.writeFileSync(path.join(appDir2, '__APP__.wxapkg'), buildWxapkg([
+      ['game.js', 'main2'], ['app-config.json', JSON.stringify({ subPackages: manySps })],
+    ]));
+    fs.writeFileSync(path.join(appDir2, '_subpackages_level0_.wxapkg'), buildWxapkg([['subpackages/level0/game.js', 'sub']]));
+    const item3 = wxgame.scanLocalGames({ catalog: new Map(), roots: [path.join(base, 'm3b')] }).games[0];
+    const r3 = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: item3 });
+    assert.equal(r3.duplicate, false);
+    assert.ok(r3.warnings.some((w) => w.includes('level1') && w.includes('分包')));
 
-    // 4) 仅缺 1 个非核心分包（1/6 < 50%）：允许入库但带警告
-    const minorMiss = makeItemRoot('m4', manySps, ['level0', 'level1', 'level2', 'level3', 'level4']);
-    const okRes = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: minorMiss });
-    assert.equal(okRes.duplicate, false);
-    assert.ok(okRes.warnings.some((w) => w.includes('level5')));
-    assert.ok(store.getGame(okRes.game.id));
+    // 2) 已安装主入口在 -> 重复添加走 duplicate 短路（不再因分包目录空而整包重解）
+    const wxDir = path.join(store.gameDir(r3.game.id), 'wx');
+    fs.mkdirSync(path.join(wxDir, 'subpackages', 'level1'), { recursive: true });
+    assert.ok(wxgame.listMissingSubpackages(wxDir).includes('level1'));
+    const dup = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: item3 });
+    assert.equal(dup.duplicate, true);
 
-    // 5) 已安装记录分包目录变空目录也算缺失；本机缓存补下后重新添加可修复（不走 duplicate 短路）
-    const wxDir = path.join(store.gameDir(okRes.game.id), 'wx');
-    fs.mkdirSync(path.join(wxDir, 'subpackages', 'level5'), { recursive: true });
-    assert.deepEqual(wxgame.listMissingSubpackages(wxDir), ['level5']);
-    const fullItem = makeItemRoot('m5', manySps, ['level0', 'level1', 'level2', 'level3', 'level4', 'level5']);
-    const repaired = await wxgame.installLocalGameAsync({ store, catalog: new Map(), item: fullItem });
-    assert.equal(repaired.duplicate, false);
-    assert.deepEqual(repaired.warnings, []);
-    assert.deepEqual(wxgame.listMissingSubpackages(wxDir), []);
+    // 3) 包里没有 game.js 主入口：仍然拦截（WXGAME_INCOMPLETE），不入库
+    const noMainAppid = 'wx5555666677778888';
+    const nmDir = path.join(base, 'nomn', 'packages', noMainAppid, '1');
+    fs.mkdirSync(nmDir, { recursive: true });
+    fs.writeFileSync(path.join(nmDir, '__APP__.wxapkg'), buildWxapkg([['game.js', 'placeholder']]));
+    // 用分包覆盖 game.js 为空不行，直接删掉 wx/game.js 再解纯分包
+    const nmPkg = buildWxapkg([['subpackages/x/game.js', 'x']]);
+    fs.writeFileSync(path.join(nmDir, '_subpackages_x_.wxapkg'), nmPkg);
+    const nmItem = {
+      appid: noMainAppid, version: '1', name: '无主包测试',
+      pkgFiles: [path.join(nmDir, '_subpackages_x_.wxapkg')], root: path.join(base, 'nomn'),
+    };
+    assert.throws(() => wxgame.installLocalGame({ store, catalog: new Map(), item: nmItem }), (e) => e.code === 'WXGAME_INCOMPLETE');
+    await assert.rejects(wxgame.installLocalGameAsync({ store, catalog: new Map(), item: nmItem }), (e) => e.message.length > 0);
+    assert.equal(store.getGame(wxgame.wxIdFor(noMainAppid)), null);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('syncLocalCache：自动补全微信新下载分包与 usr 缓存，且不覆盖本地存档', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxsync-'));
+  const appid = 'wx1357246809753186';
+  const root = path.join(base, 'applet');
+  const verDir = path.join(root, 'packages', appid, '3');
+  fs.mkdirSync(verDir, { recursive: true });
+  const subSpecs = [
+    { name: 'code_common', root: 'subpackages/code_common/' },
+    { name: 'wasmcode2', root: 'wasmcode2/' },
+  ];
+  fs.writeFileSync(path.join(verDir, '__APP__.wxapkg'), buildWxapkg([
+    ['game.js', 'MAIN_GAME_JS'],
+    ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
+  ]));
+  const store = new Store(path.join(base, 'data'));
+  store.init();
+  try {
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [root] });
+    const res = wxgame.installLocalGame({ store, catalog: new Map(), item: scan.games[0] });
+    const game = res.game;
+    const wxDir = path.join(store.gameDir(game.id), 'wx');
+    assert.ok(!fs.existsSync(path.join(wxDir, 'subpackages', 'code_common', 'game.js')));
+
+    // 模拟用户随后在电脑微信里玩：新下载了分包 .wxapkg 和 usr 缓存
+    fs.writeFileSync(path.join(verDir, '_subpackages_code_common_.wxapkg'), buildWxapkg([
+      ['subpackages/code_common/game.js', 'COMMON_SUB_JS'],
+      ['subpackages/code_common/res.txt', 'res-data'],
+    ]));
+    const usrSrc = path.join(root, 'local', appid, 'usr');
+    fs.mkdirSync(path.join(usrSrc, 'gamecaches'), { recursive: true });
+    fs.mkdirSync(path.join(usrSrc, '__GAME_FILE_CACHE', 'wx', 'WebGL'), { recursive: true });
+    fs.writeFileSync(path.join(usrSrc, 'gamecaches', 'cacheList.json'), '{"files":{}}');
+    fs.writeFileSync(path.join(usrSrc, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'skin.bundle'), 'bundle-new-content-12345');
+    fs.writeFileSync(path.join(usrSrc, 'save_slot.json'), 'WECHAT_SIDE_SAVE');
+
+    // 预置 FlashNest 本地存档，验证不被覆盖；预置旧的缓存文件，验证缓存会更新
+    const destUsr = path.join(store.gameDir(game.id), 'wxdata', 'usr');
+    fs.mkdirSync(path.join(destUsr, '__GAME_FILE_CACHE', 'wx', 'WebGL'), { recursive: true });
+    fs.writeFileSync(path.join(destUsr, 'save_slot.json'), 'FLASHNEST_LOCAL_SAVE');
+    fs.writeFileSync(path.join(destUsr, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'old.bundle'), 'x');
+    fs.writeFileSync(path.join(usrSrc, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'old.bundle'), 'expanded-old-bundle-bytes');
+    const future = new Date(Date.now() + 60000);
+    fs.utimesSync(path.join(usrSrc, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'old.bundle'), future, future);
+
+    const sync1 = wxgame.syncLocalCache(store, game, { roots: [root] });
+    assert.deepEqual(sync1.addedSubpackages, ['code_common']);
+    assert.ok(sync1.syncedFiles >= 3);
+    assert.equal(fs.readFileSync(path.join(wxDir, 'subpackages', 'code_common', 'game.js'), 'utf8'), 'COMMON_SUB_JS');
+    assert.equal(fs.readFileSync(path.join(wxDir, 'game.js'), 'utf8'), 'MAIN_GAME_JS');
+    assert.equal(fs.readFileSync(path.join(destUsr, 'save_slot.json'), 'utf8'), 'FLASHNEST_LOCAL_SAVE');
+    assert.equal(fs.readFileSync(path.join(destUsr, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'old.bundle'), 'utf8'), 'expanded-old-bundle-bytes');
+    assert.equal(fs.readFileSync(path.join(destUsr, '__GAME_FILE_CACHE', 'wx', 'WebGL', 'skin.bundle'), 'utf8'), 'bundle-new-content-12345');
+
+    // 幂等：再同步一次不重复拷文件、不重复加分包
+    const sync2 = wxgame.syncLocalCache(store, game, { roots: [root] });
+    assert.equal(sync2.addedSubpackages.length, 0);
+    assert.equal(sync2.syncedFiles, 0);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

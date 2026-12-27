@@ -683,7 +683,7 @@ function createLocalServer({ store, vendorDir, fetchRemote, wxRuntimeDir }) {
         const origin = req.headers.origin || '*';
         const headers = {
           'Access-Control-Allow-Origin': origin,
-          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, PATCH, OPTIONS',
           'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '*',
           'Access-Control-Max-Age': '600',
         };
@@ -699,12 +699,25 @@ function createLocalServer({ store, vendorDir, fetchRemote, wxRuntimeDir }) {
       {
         const mu = new URL(req.url, 'http://127.0.0.1');
         if (mu.pathname === '/wxmock') {
-          try { req.resume(); } catch { /* ignore */ }
-          const r = mockFor(mu.searchParams.get('url') || '');
+          // 读取完整请求体交给假后端（登录参数/存档上传可能用到），并透传自定义响应头（sign/authorization/Set-Cookie 等）
+          let bodyBuf = null;
+          try {
+            const chunks = [];
+            let size = 0;
+            for await (const chunk of req) {
+              size += chunk.length;
+              if (size > 16 * 1024 * 1024) break;
+              chunks.push(chunk);
+            }
+            if (chunks.length) bodyBuf = Buffer.concat(chunks);
+          } catch { /* ignore */ }
+          const r = mockFor(mu.searchParams.get('url') || '', { method: req.method, headers: req.headers, body: bodyBuf });
           send(res, r.status || 200, {
             'Content-Type': r.type || 'application/json; charset=utf-8',
             'Cache-Control': 'no-store',
             'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': '*',
+            ...(r.headers || {}),
           }, req.method === 'HEAD' ? undefined : r.body);
           return;
         }
