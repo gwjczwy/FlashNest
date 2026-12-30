@@ -87,6 +87,26 @@ public class Saver {
     /** 从页面信息保存（SWF 走 Ruffle；H5 交给 SaverH5 镜像）。 */
     public static Game saveFromInfo(GameStore store, PageInfo info, List<String> sniffed) throws Exception {
         String entry = entryFromInfo(info, sniffed);
+        // 页面详情页经常没有 _strGamePath（4399 会跳到 /flash/<id>_n.htm 播放页才给）：
+        // 兜底在线抓一次页面 HTML 再解析，避免「保存失败」
+        if (entry.isEmpty() && info.href != null && !info.href.isEmpty()) {
+            try {
+                PageInfo fetched = fetchGamePage(info.href);
+                if (fetched != null) {
+                    String e2 = entryFromInfo(fetched, sniffed);
+                    if (!e2.isEmpty()) {
+                        info.gamePath = fetched.gamePath;
+                        info.webServer = fetched.webServer;
+                        info.gamePath7k = fetched.gamePath7k;
+                        info.cover = fetched.cover;
+                        info.isHTML5 = fetched.isHTML5;
+                        if (info.swf.isEmpty()) info.swf = fetched.swf;
+                        entry = e2;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
         if (entry.isEmpty()) {
             throw new NotFlashException("没有在这个页面里找到游戏地址（可能是网页游戏 / 手机版页面）");
         }
@@ -95,6 +115,73 @@ public class Saver {
             return SaverH5.save(store, info, entry);
         }
         return saveSwf(store, info, entry);
+    }
+
+    /** 在线抓一个游戏详情页 / 播放页的 HTML，并解析出 _strGamePath / gamePath / 封面。 */
+    public static PageInfo fetchGamePage(String pageUrl) {
+        try {
+            String href = pageUrl;
+            Download d = download(href, href, 4 * 1024 * 1024);
+            String html = new String(d.data, "UTF-8");
+            if (looksLikeMojibake(html)) {
+                try { html = new String(d.data, "GBK"); } catch (Exception ignored) {}
+            }
+            PageInfo p = new PageInfo();
+            p.href = href;
+            p.title = cleanTitle(pageTitle(html));
+            p.html = html;
+            java.util.regex.Matcher gp = java.util.regex.Pattern.compile("_strGamePath\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
+            if (gp.find()) p.gamePath = gp.group(1).trim();
+            java.util.regex.Matcher ws = java.util.regex.Pattern.compile("webServer\\s*=\\s*[\"']([^\"']+)[\"']").matcher(html);
+            if (ws.find()) p.webServer = ws.group(1).trim();
+            java.util.regex.Matcher gi = java.util.regex.Pattern.compile("gameInfo\\s*=\\s*\\{").matcher(html);
+            if (gi.find()) {
+                java.util.regex.Matcher gip = java.util.regex.Pattern.compile("gamePath\\s*[:=]\\s*[\"']([^\"']+)[\"']").matcher(html);
+                if (gip.find()) p.gamePath7k = gip.group(1).trim();
+                java.util.regex.Matcher gipic = java.util.regex.Pattern.compile("gamePic\\s*[:=]\\s*[\"']([^\"']+)[\"']").matcher(html);
+                if (gipic.find()) p.cover = gipic.group(1).trim();
+            }
+            p.cover = p.cover.isEmpty() ? extractCover(html, href) : p.cover;
+            p.swf = extractSwfCandidates(html, href);
+            // 4399 详情页没有 _strGamePath 时，跟随播放页 /flash/<id>_n.htm
+            if (p.gamePath.isEmpty() && p.gamePath7k.isEmpty()) {
+                java.util.regex.Matcher play = java.util.regex.Pattern.compile("(?:href|src)\\s*=\\s*[\"']?/?flash/(\\d+)_\\d+\\.htm").matcher(html);
+                if (play.find()) {
+                    String hrefMatch = play.group(0);
+                    int eq = hrefMatch.indexOf('=');
+                    String path = hrefMatch.substring(eq + 1).replaceAll("[\"']", "").trim();
+                    if (!path.startsWith("http")) path = "https://www.4399.com" + (path.startsWith("/") ? path : "/" + path);
+                    try {
+                        Download d2 = download(path, href, 4 * 1024 * 1024);
+                        String h2 = new String(d2.data, "UTF-8");
+                        if (looksLikeMojibake(h2)) { try { h2 = new String(d2.data, "GBK"); } catch (Exception ignored) {} }
+                        java.util.regex.Matcher gp2 = java.util.regex.Pattern.compile("_strGamePath\\s*=\\s*[\"']([^\"']+)[\"']").matcher(h2);
+                        if (gp2.find()) { p.gamePath = gp2.group(1).trim(); p.html = h2; }
+                    } catch (Exception ignored) {}
+                }
+            }
+            return p;
+
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String pageTitle(String html) {
+        if (html == null) return "";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("<title[^>]*>([\\s\\S]*?)</title>", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(html);
+        return m.find() ? m.group(1).replaceAll("<[^>]+>", "").trim() : "";
+    }
+
+    private static boolean looksLikeMojibake(String s) {
+        if (s == null || s.isEmpty()) return false;
+        // 出现大量中文替换字符 U+FFFD 或乱码区间，视为编码不对
+        int bad = 0;
+        for (int i = 0; i < s.length() && i < 2000; i++) {
+            char c = s.charAt(i);
+            if (c == 0xFFFD) bad++;
+        }
+        return bad > 3;
     }
 
     /** 下载 SWF 并保存为本地游戏。 */
