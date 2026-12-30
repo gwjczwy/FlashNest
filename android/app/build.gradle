@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.flashnest.android'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.flashnest.android'
+        minSdk 21
+        targetSdk 34
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    // Ruffle 内核直接复用仓库里的 src/vendor/ruffle（与桌面版同一份文件，改一处两边同步）
+    sourceSets {
+        main {
+            assets.srcDirs = ['src/main/assets', '../../src/vendor']
+        }
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('../keystore/flashnest.jks')
+            storePassword 'flashnest'
+            keyAlias 'flashnest'
+            keyPassword 'flashnest'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            applicationIdSuffix ''
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+// 没有第三方运行时依赖：全部用 Android 框架自带 API（WebView / HttpURLConnection / org.json），
+// 包体积只包含 Ruffle 内核，也避免老机型上的依赖兼容问题。
+dependencies {
+}

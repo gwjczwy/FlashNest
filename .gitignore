@@ -19,3 +19,10 @@ docs/screenshots/*.tmp.png
 
 # 第三方参考仓库与编译产物（按 README 自行拉取/编译，不打进 git）
 third_party/
+
+# 安卓版构建产物（APK 在 android/app/build/outputs/apk/ 下）
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/

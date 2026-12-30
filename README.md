@@ -22,6 +22,7 @@ FlashNest 是一个独立运行的桌面小游戏盒：左侧是「首页 / 本�
 - [支持站点与解析原理](#支持站点与解析原理)
 - [数据目录](#数据目录)
 - [项目结构](#项目结构)
+- [安卓版](#安卓版)
 - [开发与测试](#开发与测试)
 - [打包与分发](#打包与分发)
 - [常见问题](#常见问题)
@@ -282,6 +283,16 @@ FlashNest/
 │   ├── capture-screenshots.js     # 启动真实应用自动截取 README 截图
 │   └── e2e.js                     # 端到端冒烟测试（真实解析 4399 + 7k7k）
 ├── tests/                         # node:test 单元测试（swf / html / store / h5 / guide / login / sniffer / swf-unwrap / wxgame / wxsearch / wxtouch / wxmock / wxremote / keyjoy）
+├── android/                       # 安卓版（Java，minSdk 21）：在线逛 4399/7k7k、保存到本地、Ruffle 离线播放
+│   ├── app/src/main/java/com/flashnest/android/
+│   │   ├── MainActivity.java      # 本地游戏 / 在线站点（WebView + 请求缓存 + 保存）/ 设置
+│   │   ├── PlayActivity.java      # 全屏 WebView 播放（方向键 + 自定义虚拟按键 + 静音）
+│   │   ├── LocalServer.java       # 127.0.0.1 极简 HTTP 服务（播放页 / Ruffle / 本地游戏文件）
+│   │   ├── PlayPage.java          # 播放页 HTML（Ruffle + 虚拟按键 + 静音 + 按键设置面板）
+│   │   ├── Saver.java / SaverH5.java  # 页内变量解析（_strGamePath / gameInfo.gamePath）、SWF 下载、H5 镜像保存
+│   │   ├── NetCapture.java        # WebView 请求缓存（H5 离线重放 + SWF 嗅探）
+│   │   └── GameStore.java         # games/<id>/meta.json 本地仓库
+│   └── keystore/flashnest.jks     # 自签发布证书（密码 flashnest）
 ├── docs/screenshots/              # README 截图
 ├── .github/workflows/build.yml    # 三平台测试与打包工作流
 ├── LICENSE
@@ -303,6 +314,28 @@ cargo build --release -p wx-dump-cli --locked
 ```
 
 其它参考仓库（`StartWithAGun`、`wx-minigame-reverse`、`wedecode`、`weapp-container`）同样放在 `third_party/` 下仅作离线运行时与解包工具链参考。
+
+## 安卓版
+
+`android/` 是同一套思路的安卓版（Java，**不用任何第三方库**，minSdk 21 / Android 5.0 起，targetSdk 34），只做 4399 / 7k7k 两个站：
+
+- **在线站点**：内置 WebView 以电脑版 UA 打开 4399 / 7k7k（登录、搜索、翻页都在网页里正常用，登录态保存在 App 的 WebView Cookie）。
+- **保存到本地**：点右上角「保存到本地」 —— 4399 用页内 `_strGamePath` / `webServer` 拼出 SWF 地址；7k7k 用 `gameInfo.gamePath`；再兜底用 `embed/object/param` 和 WebView 实际请求到的 `.swf`。SWF 保存到 App 私有目录 `files/games/<id>/game.swf`。
+- **H5 游戏**：浏览时 `shouldInterceptRequest` 会把请求到的资源顺手缓存在 `files/netcache`，保存 H5 时按 URL 目录结构镜像进 `files/games/<id>/h5/<host>/<path>`，离线用本地服务重放；页面里写死绝对地址的请求也会被播放页的 `shouldInterceptRequest` 映射回本地镜像。
+- **离线播放**：App 内 127.0.0.1 的 `LocalServer` 提供 `/p/<id>` 播放页、`/r/*`（Ruffle，直接用仓库里的 `src/vendor/ruffle`）、`/g/<id>/*` 游戏文件、`/h5/<id>/*` H5 镜像。SWF 用 Ruffle 播放，断网可玩。
+- **虚拟按键**：播放页左下角固定上下左右方向键（`ArrowUp/Left/Right/Down`），右下角是自定义按键（默认 跳跃=Space、A、S、D），点右上角「按键」可增删、改名、改键值（都在页面内完成，存 `localStorage`，所有游戏通用）。按键直接向 `<ruffle-player>` 派发 `KeyboardEvent`（带 `key`/`code`/`keyCode`）。
+- **静音按钮**：播放页右上角「静音 / 取消静音」，写 Ruffle 播放器 `volume`。
+
+构建（需要 JDK 17+ 与 Android SDK platform 34 / build-tools 34）：
+
+```bash
+export ANDROID_HOME=/usr/local/share/android-commandlinetools   # 换成你的 SDK 路径
+cd android
+./gradlew :app:assembleRelease   # 产物：app/build/outputs/apk/release/app-release.apk（自签证书 keystore/flashnest.jks）
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Ruffle 内核没有复制进 `android/`：`app/build.gradle` 把仓库里的 `src/vendor` 直接加进 assets 源目录，保证桌面版和安卓版用的是同一份 `ruffle.js` / wasm。
 
 ## 开发与测试
 
