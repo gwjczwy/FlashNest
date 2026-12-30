@@ -14,3 +14,13 @@ contextBridge.exposeInMainWorld('__wxplayInput', {
     try { ipcRenderer.send('wxplay:touch', { phase, x, y }); } catch { /* ignore */ }
   },
 });
+
+// 播放页通用静音按钮（与 play-preload.js 暴露同一套桥）
+contextBridge.exposeInMainWorld('__flashnestAudio', {
+  setMuted: (muted) => {
+    try { ipcRenderer.send('play:set-muted', !!muted); } catch { /* ignore */ }
+  },
+  getMuted: () => {
+    try { return ipcRenderer.sendSync('play:get-muted') === true; } catch { return false; }
+  },
+});

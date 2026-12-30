@@ -550,3 +550,116 @@ test('syncLocalCache：自动补全微信新下载分包与 usr 缓存，且不�
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('ensureSubpackage：按需从本机微信缓存补齐缺失分包（无需重新添加/扫码）', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxensure-'));
+  const appid = 'wx2468135790246813';
+  const root = path.join(base, 'applet');
+  const verDir = path.join(root, 'packages', appid, '7');
+  fs.mkdirSync(verDir, { recursive: true });
+  const subSpecs = [
+    { name: 'code_0001', root: 'subpackages/code_0001/' },
+    { name: 'code_0002', root: 'subpackages/code_0002/' },
+  ];
+  fs.writeFileSync(path.join(verDir, '__APP__.wxapkg'), buildWxapkg([
+    ['game.js', 'MAIN_GAME_JS'],
+    ['app-config.json', JSON.stringify({ subPackages: subSpecs })],
+  ]));
+  const store = new Store(path.join(base, 'data'));
+  store.init();
+  try {
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [root] });
+    const res = wxgame.installLocalGame({ store, catalog: new Map(), item: scan.games[0] });
+    const game = res.game;
+    const wxDir = path.join(store.gameDir(game.id), 'wx');
+    assert.ok(!fs.existsSync(path.join(wxDir, 'subpackages', 'code_0001', 'game.js')));
+
+    // 微信缓存里还没有这个分包：如实返回未补齐，不能假装成功
+    const miss = wxgame.ensureSubpackage(store, game, 'code_0001', { roots: [root] });
+    assert.equal(miss.ok, false);
+    assert.equal(miss.exists, false);
+    assert.equal(miss.reason, 'not-in-wechat-cache');
+    assert.equal(miss.root, 'subpackages/code_0001');
+    assert.deepEqual(miss.added, []);
+
+    // 未知分包名直接说明，不触发同步
+    const unknown = wxgame.ensureSubpackage(store, game, 'code_9999', { roots: [root] });
+    assert.equal(unknown.ok, false);
+    assert.equal(unknown.reason, 'unknown-subpackage');
+    assert.deepEqual(unknown.added, []);
+
+    // 用户在电脑微信里打开游戏后：微信把分包下到了本机，这里应当自动补齐
+    fs.writeFileSync(path.join(verDir, '_subpackages_code_0001_.wxapkg'), buildWxapkg([
+      ['subpackages/code_0001/game.js', 'CODE_0001_JS'],
+      ['subpackages/code_0001/config.6c74c.json', '{"paths":{}}'],
+    ]));
+    const ok = wxgame.ensureSubpackage(store, game, 'code_0001', { roots: [root] });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.exists, true);
+    assert.deepEqual(ok.added, ['code_0001']);
+    assert.equal(fs.readFileSync(path.join(wxDir, 'subpackages', 'code_0001', 'game.js'), 'utf8'), 'CODE_0001_JS');
+    assert.ok(wxgame.listMissingSubpackages(wxDir).includes('code_0002'));
+    assert.ok(!wxgame.listMissingSubpackages(wxDir).includes('code_0001'));
+
+    // 已存在时直接成功，不再碰缓存
+    const again = wxgame.ensureSubpackage(store, game, 'code_0001', { roots: [root] });
+    assert.equal(again.ok, true);
+    assert.equal(again.exists, true);
+    assert.deepEqual(again.added, []);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('本地服务 /wxgame-ensure-subpackage：运行时缺分包按需补齐的接口行为', async () => {
+  const { createLocalServer } = require('../src/main/lib/server');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'fn-wxensure-http-'));
+  const appid = 'wx1357924680135792';
+  const root = path.join(base, 'applet');
+  const verDir = path.join(root, 'packages', appid, '2');
+  fs.mkdirSync(verDir, { recursive: true });
+  fs.writeFileSync(path.join(verDir, '__APP__.wxapkg'), buildWxapkg([
+    ['game.js', 'MAIN_GAME_JS'],
+    ['app-config.json', JSON.stringify({
+      subPackages: [
+        { name: 'code_0001', root: 'subpackages/code_0001/' },
+        { name: 'code_0002', root: 'subpackages/code_0002/' },
+      ],
+    })],
+  ]));
+  fs.writeFileSync(path.join(verDir, '_subpackages_code_0001_.wxapkg'), buildWxapkg([
+    ['subpackages/code_0001/game.js', 'CODE_0001_JS'],
+  ]));
+  const store = new Store(path.join(base, 'data'));
+  store.init();
+  const server = createLocalServer({ store });
+  try {
+    await server.start(0);
+    const scan = wxgame.scanLocalGames({ catalog: new Map(), roots: [root] });
+    const res = wxgame.installLocalGame({ store, catalog: new Map(), item: scan.games[0] });
+    const id = res.game.id;
+    // 已存在的分包：直接 ok，不需要碰微信缓存
+    const r1 = await fetch(`http://127.0.0.1:${server.port}/wxgame-ensure-subpackage/${id}?name=code_0001`);
+    assert.equal(r1.status, 200);
+    const j1 = await r1.json();
+    assert.equal(j1.ok, true);
+    assert.equal(j1.exists, true);
+    assert.equal(j1.root, 'subpackages/code_0001');
+    assert.deepEqual(j1.added, []);
+    // 未声明的分包名：如实拒绝，不假装成功、也不触发同步
+    const r2 = await fetch(`http://127.0.0.1:${server.port}/wxgame-ensure-subpackage/${id}?name=code_9999`);
+    assert.equal(r2.status, 200);
+    const j2 = await r2.json();
+    assert.equal(j2.ok, false);
+    assert.equal(j2.reason, 'unknown-subpackage');
+    // 不存在的游戏：404
+    const r3 = await fetch(`http://127.0.0.1:${server.port}/wxgame-ensure-subpackage/wx_nope?name=code_0001`);
+    assert.equal(r3.status, 404);
+    const j3 = await r3.json();
+    assert.equal(j3.ok, false);
+    assert.equal(j3.reason, 'not-found');
+  } finally {
+    await server.stop();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

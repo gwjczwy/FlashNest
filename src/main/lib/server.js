@@ -9,6 +9,11 @@ const {
 } = require('./h5');
 const { renderGuideHtml, guideDrawerAssets } = require('./guide');
 const { mockFor } = require('./wxmock');
+const wxgame = require('./wxgame');
+
+// 缺分包按需补齐：同一 (游戏, 分包) 短时间内只同步一次，避免运行时反复重试时反复扫微信缓存
+const WX_ENSURE_THROTTLE_MS = 4000;
+const wxEnsureThrottle = new Map();
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -177,6 +182,51 @@ function gameSwfUrl(game) {
   return `/games/${encodeURIComponent(game.id)}/${encodeURIComponent(file)}`;
 }
 
+/**
+ * 播放页右下角的静音按钮（所有游戏通用：Ruffle / Flash 插件页 / H5 / 微信小游戏）。
+ * 走预加载脚本 `play:set-muted` / `play:get-muted` 让主进程把当前窗口整体静音，
+ * 不依赖游戏自己的设置界面，也不改游戏代码。
+ */
+function audioBarAssets() {
+  return `<style>
+  #fn-audio{position:fixed;right:12px;bottom:12px;z-index:2147483000;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:34px;min-width:34px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,255,255,.16);background:rgba(15,22,19,.78);color:#e9f2ec;font:12.5px/1 -apple-system,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 8px 20px rgba(0,0,0,.3);user-select:none;-webkit-user-select:none;outline:none;touch-action:manipulation}
+  #fn-audio:hover{background:rgba(24,36,30,.94)}
+  #fn-audio:active{transform:scale(.96)}
+  #fn-audio.on{border-color:rgba(240,120,120,.7);color:#ffd9d9}
+  #fn-audio svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:block}
+  #fn-audio .fn-mute-slash{display:none}
+  #fn-audio.on .fn-mute-slash{display:inline}
+  #fn-audio .fn-label{display:none}
+  </style>
+  <button id="fn-audio" type="button" aria-label="静音" aria-pressed="false" title="静音">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.2L12 18.5v-13L7.2 9.5H4z"/><path class="fn-mute-wave" d="M15.5 9.2a4 4 0 0 1 0 5.6"/><path class="fn-mute-wave" d="M17.8 6.8a7.2 7.2 0 0 1 0 10.4"/><g class="fn-mute-slash"><path d="M4 4l16 16"/></g></svg>
+  </button>
+  <script>
+  (function(){
+    var btn = document.getElementById('fn-audio');
+    if (!btn) return;
+    var api = window.__flashnestAudio || null;
+    var muted = false;
+    function paint() {
+      btn.classList.toggle('on', muted);
+      btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
+      btn.title = muted ? '取消静音' : '静音';
+      btn.setAttribute('aria-label', muted ? '取消静音' : '静音');
+    }
+    try { if (api && typeof api.getMuted === 'function') { var v = api.getMuted(); if (v && typeof v.then === 'function') { v.then(function(r){ muted = r === true; paint(); }); } else { muted = v === true; } } } catch (e) {}
+    paint();
+    function toggle(ev) {
+      if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+      muted = !muted;
+      try { if (api && typeof api.setMuted === 'function') api.setMuted(muted); } catch (e) {}
+      paint();
+    }
+    btn.addEventListener('click', toggle);
+    btn.addEventListener('touchend', function(ev){ toggle(ev); }, { passive: false });
+  })();
+  </script>`;
+}
+
 function flashPlayHtml(game, { embed = false } = {}) {
   const aspect = (game.width || 800) / (game.height || 600);
   const swf = gameSwfUrl(game);
@@ -213,6 +263,7 @@ ${header}
   </object>
 </div></main>
 ${guideDrawerAssets(game)}
+${audioBarAssets()}
 <script>${embed ? '' : fitScript(aspect)}</script>
 </body>
 </html>`;
@@ -260,6 +311,7 @@ ${topbar}
 </main>
 ${stage3dTip}
 ${guideDrawerAssets(game)}
+${audioBarAssets()}
 <script src="/ruffle/ruffle.js"></script>
 <script>
 window.RufflePlayer = window.RufflePlayer || {};
@@ -321,6 +373,7 @@ function h5PlayHtml(game, entrySrc) {
 <body>
 <iframe id="h5-frame" src="${escapeHtml(entrySrc)}" allow="autoplay; fullscreen; pointer-lock; gamepad" allowfullscreen></iframe>
 ${drawer}
+${audioBarAssets()}
 </body>
 </html>`;
 }
@@ -416,6 +469,7 @@ function wxgamePlayHtml(game, prefetch, precompile) {
 <div id="wx-stage"><canvas id="wx-canvas"></canvas></div>
 <div id="wx-boot"><div class="s"></div><div class="t">${escapeHtml(game.title || '微信小游戏')}</div><div class="m" id="wx-boot-msg">正在加载游戏…</div><div class="h">首次加载需要几秒钟，请稍候</div></div>
 <div id="wx-toast"></div>
+${audioBarAssets()}
 <script>
 window.__WXGAME__ = ${cfg};
 (function(){
@@ -883,6 +937,41 @@ function createLocalServer({ store, vendorDir, fetchRemote, wxRuntimeDir }) {
           return;
         }
         serveStaticFile(req, res, wxRuntimeRoot, name);
+        return;
+      }
+
+      // ---- 微信小游戏：运行时发现缺分包时按需补齐（从本机微信缓存同步，不用重新添加/扫码）----
+      m = /^\/wxgame-ensure-subpackage\/([a-z0-9_\-]+)$/i.exec(pathname);
+      if (m) {
+        const game = store.getGame(m[1]);
+        const wantName = String(url.searchParams.get('name') || '').slice(0, 120);
+        if (!game || game.kind !== 'wxgame') {
+          send(res, 404, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify({ ok: false, name: wantName, reason: 'not-found' }));
+          return;
+        }
+        let out;
+        const key = game.id + '|' + wantName;
+        const now = Date.now();
+        const prev = wxEnsureThrottle.get(key);
+        if (prev && now - prev.at < WX_ENSURE_THROTTLE_MS) {
+          out = prev.result;
+        } else {
+          try {
+            out = wxgame.ensureSubpackage(store, game, wantName);
+          } catch (error) {
+            out = { ok: false, name: wantName, reason: 'sync-failed', message: String((error && error.message) || error) };
+          }
+          wxEnsureThrottle.set(key, { at: now, result: out });
+          if (wxEnsureThrottle.size > 128) {
+            for (const [k, v] of wxEnsureThrottle) {
+              if (now - v.at > 60000) wxEnsureThrottle.delete(k);
+            }
+          }
+          if (out && out.ok && Array.isArray(out.added) && out.added.length) {
+            console.log('[wxgame] 已按需同步分包', wantName, '→', out.added.join(','));
+          }
+        }
+        send(res, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, JSON.stringify(out));
         return;
       }
 

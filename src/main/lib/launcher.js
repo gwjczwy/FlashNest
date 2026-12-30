@@ -8,7 +8,7 @@ const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { BrowserWindow, screen, session, shell, net } = require('electron');
+const { BrowserWindow, screen, session, shell, net, ipcMain } = require('electron');
 const { detectRuntimes } = require('./runtime');
 const { AppError } = require('./errors');
 const { buildH5Index } = require('./h5');
@@ -22,8 +22,29 @@ const wxgame = require('./wxgame');
 const wxmock = require('./wxmock');
 const wxremote = require('./wxremote');
 
+// 播放页静音按钮：页面（play-preload.js / wxplay-preload.js）通过 IPC 让主进程把该窗口整体静音
+let playAudioIpcInstalled = false;
+function installPlayAudioIpc() {
+  if (playAudioIpcInstalled) return;
+  playAudioIpcInstalled = true;
+  ipcMain.on('play:set-muted', (event, muted) => {
+    try {
+      const wc = event && event.sender;
+      if (wc && !wc.isDestroyed()) wc.setAudioMuted(!!muted);
+    } catch { /* ignore */ }
+  });
+  ipcMain.on('play:get-muted', (event) => {
+    try {
+      event.returnValue = !!(event.sender && !event.sender.isDestroyed() && event.sender.isAudioMuted());
+    } catch {
+      event.returnValue = false;
+    }
+  });
+}
+
 class LauncherService {
   constructor({ store, localServer, http }) {
+    installPlayAudioIpc();
     this.store = store;
     this.localServer = localServer;
     this.http = http || null;
@@ -611,6 +632,8 @@ class LauncherService {
       autoHideMenuBar: true,
       webPreferences: {
         session: sess,
+        // 播放页静音按钮（所有游戏通用）
+        preload: path.join(__dirname, '..', 'play-preload.js'),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
@@ -658,8 +681,18 @@ class LauncherService {
       const repaired = await wxgame.ensureInstalledPlugins(this.store, game);
       if (repaired) game = repaired;
     } catch { /* 插件补齐失败仍尝试启动 */ }
+    // 先增量同步电脑微信里新下载的分包 .wxapkg 与远程资源缓存（不覆盖 FlashNest 本地存档），
+    // 再判断是否还缺分包：用户只要在电脑微信里打开过这个游戏，这里就能把分包自动补齐
+    try {
+      const syncRes = wxgame.syncLocalCache(this.store, game);
+      if (syncRes && (syncRes.addedSubpackages.length || syncRes.syncedFiles)) {
+        console.log('[wxplay] 已同步本机微信新缓存：分包', syncRes.addedSubpackages.length, '个，资源文件', syncRes.syncedFiles, '个');
+      }
+    } catch (error) {
+      console.warn('[wxplay] 同步本机微信缓存失败:', error && error.message ? error.message : error);
+    }
     // 本机微信缓存常常只有主包（没打开过的章节/分包不会下载），缺分包的小游戏会卡在加载或黑屏：
-    // 若已用 wx-dump 扫码登录过，启动前自动从微信平台补齐主包 + 全部分包再启动。
+    // 本机缓存补不齐时，若已用 wx-dump 扫码登录过，启动前再从微信平台补齐主包 + 全部分包。
     try {
       const wxDir = path.join(this.store.gameDir(game.id), 'wx');
       const missing = wxgame.listMissingSubpackages(wxDir);
@@ -675,15 +708,6 @@ class LauncherService {
       }
     } catch (error) {
       console.warn('[wxplay] 补齐分包失败:', error && error.message ? error.message : error);
-    }
-    // 每次启动前增量同步电脑微信里新下载的分包 .wxapkg 与远程资源缓存（不覆盖 FlashNest 本地存档）
-    try {
-      const syncRes = wxgame.syncLocalCache(this.store, game);
-      if (syncRes && (syncRes.addedSubpackages.length || syncRes.syncedFiles)) {
-        console.log('[wxplay] 已同步本机微信新缓存：分包', syncRes.addedSubpackages.length, '个，资源文件', syncRes.syncedFiles, '个');
-      }
-    } catch (error) {
-      console.warn('[wxplay] 同步本机微信缓存失败:', error && error.message ? error.message : error);
     }
     const key = 'wxplay:' + game.id;
     const existing = this.playWindows.get(key);
@@ -936,6 +960,8 @@ class LauncherService {
       autoHideMenuBar: true,
       webPreferences: {
         partition: 'persist:play',
+        // 播放页静音按钮（所有游戏通用）
+        preload: path.join(__dirname, '..', 'play-preload.js'),
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,

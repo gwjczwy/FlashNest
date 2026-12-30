@@ -1326,6 +1326,51 @@ function listMissingSubpackages(wxDir) {
   return checkDiskSubpackages(wxDir).missing;
 }
 
+/** 在 app-config.json 的 subPackages 里按名称 / 根目录找分包声明。 */
+function findSubPackage(config, name) {
+  const want = String(name || '').trim();
+  if (!want) return null;
+  const normWant = want.replace(/^\/+|\/+$/g, '');
+  for (const sp of subPackageSpecs(config)) {
+    if (sp.name === want || sp.root === normWant || sp.root.split('/').pop() === normWant) return sp;
+  }
+  return null;
+}
+
+/**
+ * 按需补齐一个代码/资源分包：运行时 wx.loadSubpackage 找不到分包文件时，本地服务会调用这里。
+ * 不需要扫码登录，也不用重新添加游戏 —— 直接从本机微信缓存里把新出现的分包 .wxapkg（以及新缓存的
+ * usr 远程资源）解包同步进已安装游戏，用户「先在电脑微信打开一次游戏 → 回来重进这一关」即可。
+ *
+ * 返回 { ok, name, root, exists, added, syncedFiles, syncedBytes, reason }
+ */
+function ensureSubpackage(store, game, name, options = {}) {
+  const want = String(name || '').trim().slice(0, 120);
+  const out = {
+    ok: false, name: want, root: '', exists: false, added: [], syncedFiles: 0, syncedBytes: 0, reason: '',
+  };
+  if (!store || !game || !want) { out.reason = 'invalid-input'; return out; }
+  const wxDir = path.join(store.gameDir(game.id), 'wx');
+  if (!dirHasFiles(path.join(wxDir, 'game.js'))) { out.reason = 'not-installed'; return out; }
+  let config = {};
+  try { config = JSON.parse(fs.readFileSync(path.join(wxDir, 'app-config.json'), 'utf8')); } catch { config = {}; }
+  const spec = findSubPackage(config, want);
+  if (!spec) { out.reason = 'unknown-subpackage'; return out; }
+  out.root = spec.root;
+  if (dirHasFiles(path.join(wxDir, spec.root))) { out.ok = true; out.exists = true; return out; }
+  let syncRes = null;
+  try { syncRes = syncLocalCache(store, game, options); } catch { syncRes = null; }
+  if (syncRes) {
+    out.added = Array.isArray(syncRes.addedSubpackages) ? syncRes.addedSubpackages.slice() : [];
+    out.syncedFiles = Number(syncRes.syncedFiles) || 0;
+    out.syncedBytes = Number(syncRes.syncedBytes) || 0;
+  }
+  out.exists = dirHasFiles(path.join(wxDir, spec.root));
+  out.ok = out.exists;
+  if (!out.ok) out.reason = 'not-in-wechat-cache';
+  return out;
+}
+
 /** 把从微信平台下载的完整包（主包 + 分包）解包进已安装游戏的 wx 目录（覆盖补全）。 */
 function extractPackagesIntoExistingGame(wxDir, files, appid) {
   const pkgs = [];
@@ -1418,6 +1463,7 @@ module.exports = {
   syncLocalCache,
   listMissingSubpackages,
   checkDiskSubpackages,
+  ensureSubpackage,
   extractPackagesIntoExistingGame,
   ensureInstalledPlugins,
   scanCachePath,

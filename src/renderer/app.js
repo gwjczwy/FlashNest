@@ -289,16 +289,32 @@
     else if (state.page === 'settings') renderSettings();
   }
 
+  /** 「本地游戏」只算 4399 / 7k7k 这类 Flash / H5 游戏；微信小游戏在它自己的页面里管理。 */
+  function localGames() {
+    return (state.games || []).filter((g) => g && g.kind !== 'wxgame');
+  }
+
+  /** 本地游戏页 / 首页 / 侧栏用的统计（排除微信小游戏）。 */
+  function localStats() {
+    const games = localGames();
+    return {
+      count: games.length,
+      totalBytes: games.reduce((sum, g) => sum + (Number(g.size) || 0), 0),
+      playCount: games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0),
+    };
+  }
+
   function renderSidebar() {
-    const count = state.games.length;
+    const stats = localStats();
+    const count = stats.count;
     const navCount = $('#nav-count');
     if (navCount) navCount.textContent = String(count);
-    const size = formatBytes(state.stats.totalBytes);
+    const size = formatBytes(stats.totalBytes);
     const sideSize = $('#side-size');
     if (sideSize) sideSize.textContent = size;
     const bar = $('#side-size-bar');
     if (bar) {
-      const pct = state.stats.totalBytes > 0 ? Math.max(4, Math.min(100, (state.stats.totalBytes / (200 * 1024 * 1024)) * 100)) : 0;
+      const pct = stats.totalBytes > 0 ? Math.max(4, Math.min(100, (stats.totalBytes / (200 * 1024 * 1024)) * 100)) : 0;
       bar.style.width = pct + '%';
     }
   }
@@ -324,9 +340,7 @@
     if (idx >= 0) state.games[idx] = updated;
     state.stats = {
       ...state.stats,
-      count: state.games.length,
-      playCount: state.games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0),
-      totalBytes: state.games.reduce((sum, g) => sum + (Number(g.size) || 0), 0),
+      ...localStats(),
     };
   }
 
@@ -383,11 +397,12 @@
   function renderHome() {
     const host = $('#home-content');
     if (!host) return;
-    const games = state.games;
+    const games = localGames();
     const hasGames = games.length > 0;
     const recent = recentGames(games).slice(0, 6);
-    const size = sizeParts(state.stats.totalBytes);
-    const playCount = games.reduce((sum, g) => sum + (Number(g.playCount) || 0), 0);
+    const stats = localStats();
+    const size = sizeParts(stats.totalBytes);
+    const playCount = stats.playCount;
 
     const recentHtml = hasGames
       ? `<div class="recent-grid">${recent.map(recentItemHtml).join('')}</div>`
@@ -935,8 +950,9 @@
     if (clear) clear.hidden = !state.localQuery;
     const subtitle = $('#local-subtitle');
     if (subtitle) {
-      subtitle.textContent = state.games.length > 0
-        ? `已经收进本地的 ${state.games.length} 款小游戏，断网也能直接开玩；点开卡片即可启动。`
+      const total = localGames().length;
+      subtitle.textContent = total > 0
+        ? `已经收进本地的 ${total} 款小游戏，断网也能直接开玩；点开卡片即可启动。`
         : '已经收进本地的小游戏，断网也能直接开玩。';
     }
     renderLocalChips();
@@ -945,7 +961,7 @@
 
   function getVisibleCategories() {
     const counts = new Map();
-    for (const g of state.games) {
+    for (const g of localGames()) {
       const c = g.category || '其他';
       counts.set(c, (counts.get(c) || 0) + 1);
     }
@@ -959,13 +975,13 @@
     if (!host) return;
     const cats = getVisibleCategories();
     if (state.localCategory !== '全部' && !cats.some((c) => c.name === state.localCategory)) state.localCategory = '全部';
-    const chips = [{ name: '全部', count: state.games.length }, ...cats];
+    const chips = [{ name: '全部', count: localGames().length }, ...cats];
     host.innerHTML = chips.map((c) => `<button class="chip ${c.name === state.localCategory ? 'active' : ''}" data-cat="${escapeHtml(c.name)}" type="button">${escapeHtml(c.name)}<b>${c.count}</b></button>`).join('');
   }
 
   function filteredGames() {
     const q = state.localQuery.trim().toLowerCase();
-    let list = state.games.filter((g) => {
+    let list = localGames().filter((g) => {
       if (state.localCategory !== '全部' && (g.category || '其他') !== state.localCategory) return false;
       if (!q) return true;
       const hay = [g.title, g.category, g.source && g.source.siteName].filter(Boolean).join(' ').toLowerCase();
@@ -992,7 +1008,7 @@
     const host = $('#local-body');
     if (!host) return;
     const filtered = filteredGames();
-    const total = state.games.length;
+    const total = localGames().length;
     const countEl = $('#local-result-count');
     if (countEl) {
       const filtering = state.localQuery.trim() || state.localCategory !== '全部';
@@ -2619,8 +2635,8 @@
     if (!host) return;
     const mode = state.prefs.launchMode || 'compatible';
     const runtimes = state.runtimes || { players: [], browsers: [] };
-    const size = sizeParts(state.stats.totalBytes);
-    const playCount = state.stats.playCount || 0;
+    const size = sizeParts(localStats().totalBytes);
+    const playCount = localStats().playCount;
     const modes = [
       { id: 'compatible', icon: 'monitor', title: '内置兼容内核', badge: '默认', desc: '点「开始游戏」直接用内置离线 Ruffle 内核独立窗口打开，不依赖本机 Flash。' },
       { id: 'player', icon: 'zap', title: '独立播放器', desc: '改用本机 Flash 独立播放器打开本地 .swf 文件。' },

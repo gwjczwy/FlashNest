@@ -76,16 +76,57 @@
     return null;
   }
 
+  // ---------------------------------------------------------------------------
+  // 缺分包自动补齐：本地服务会从「电脑微信缓存」里把新出现的分包 .wxapkg 解包进已安装游戏。
+  // 这样用户只要先在电脑微信里打开一次这个游戏（让它把分包下下来），回到 FlashNest 重进这一关就行，
+  // 不需要重新添加游戏，也不需要扫码登录。
+  // ---------------------------------------------------------------------------
+  const ensureTried = new Map(); // name -> 上次尝试时间
+  function ensureSubpackageFromCache(name) {
+    const want = String(name || '').trim();
+    const appid = ((W.__WXGAME__ && W.__WXGAME__.id) || '').trim();
+    if (!want || !appid) return false;
+    const last = ensureTried.get(want) || 0;
+    if (Date.now() - last < 3000) return false;
+    ensureTried.set(want, Date.now());
+    try {
+      const xhr = new NativeXHR();
+      xhr.open('GET', '/wxgame-ensure-subpackage/' + encodeURIComponent(appid) + '?name=' + encodeURIComponent(want), false);
+      xhr.send(null);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const out = JSON.parse(xhr.responseText || '{}');
+        if (out && out.ok) {
+          if (CFG.debug) console.log('[wxgame] 已从本机微信缓存补齐分包', want, out.root || '');
+          return true;
+        }
+      }
+    } catch (e) { /* 读不到按未补齐处理 */ }
+    return false;
+  }
+
   /** 按需同步加载分包入口文件（WeChat 的 require 可以跨分包直接 require） */
   function ensureModuleFromServer(id) {
     if (findRegistered(id)) return true;
     const candidates = [id, id + '.js'];
-    for (const c of candidates) {
-      const code = fetchSync(ROOT + '/' + c);
-      if (code !== null) {
-        try { loadScriptByText(code, c); } catch (e) { logErr('eval module failed', c, e); }
-        if (findRegistered(id)) return true;
+    const tryLoad = () => {
+      for (const c of candidates) {
+        const code = fetchSync(ROOT + '/' + c);
+        if (code !== null) {
+          try { loadScriptByText(code, c); } catch (e) { logErr('eval module failed', c, e); }
+          if (findRegistered(id)) return true;
+        }
       }
+      return false;
+    };
+    if (tryLoad()) return true;
+    // 模块在某个还没下载到本地的分包里：先请主进程从微信缓存补齐，再试一次
+    const sp = subpackageFor(id);
+    if (sp) {
+      let spName = sp;
+      for (const item of config.subPackages || []) {
+        if (normalize(item.root || '') === sp) { spName = item.name || sp; break; }
+      }
+      if (ensureSubpackageFromCache(spName) && tryLoad()) return true;
     }
     return false;
   }
@@ -342,7 +383,8 @@
     // 代码分包（wasmcode1/wasmcode2）：代码先同步编译就绪，回调仍异步派发（避免 T = loadSubpackage(...) 赋值前触发重入）
     if (name === 'wasmcode1' || name === 'wasmcode2') {
       if (!subpackageLoaded.has(name)) {
-        const code = fetchSync(ROOT + '/' + rootPath);
+        let code = fetchSync(ROOT + '/' + rootPath);
+        if (code === null && ensureSubpackageFromCache(name)) code = fetchSync(ROOT + '/' + rootPath);
         if (code !== null) {
           try { loadScriptByText(code, rootPath); } catch (e) { logErr('eval subpackage failed', rootPath, e); }
           subpackageLoaded.set(name, true);
@@ -358,21 +400,46 @@
         try { if (typeof o.complete === 'function') o.complete({ errMsg: 'loadSubpackage:ok' }); } catch (e) { logErr(e); }
         return task;
       }
+      missingSubpackageHint(name, rootPath);
       done({ errMsg: 'loadSubpackage:fail cannot load ' + rootPath });
       return task;
     }
     if (subpackageLoaded.has(name)) { progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }); done(null); return task; }
-    const s = nativeCreateElement('script');
-    s.src = ROOT + '/' + rootPath;
-    s.async = true;
-    subpackageLoaded.set(name, true);
-    s.onload = () => { if (CFG.debug) console.log('[wxgame] subpackage loaded', name); progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }); done(null); };
-    s.onerror = () => { if (CFG.debug) console.log('[wxgame] subpackage load error', name); subpackageLoaded.delete(name); done({ errMsg: 'loadSubpackage:fail cannot load ' + rootPath }); };
-    headEl.appendChild(s);
+    // 首次 404 时先请主进程从电脑微信缓存补齐（用户只要在微信里打开过这个游戏就行），再重试一次
+    const loadOnce = (retried) => {
+      const s = nativeCreateElement('script');
+      s.src = ROOT + '/' + rootPath + (retried ? '?r=' + Date.now() : '');
+      s.async = true;
+      subpackageLoaded.set(name, true);
+      s.onload = () => { if (CFG.debug) console.log('[wxgame] subpackage loaded', name); progressCbs.forEach((f) => { try { f({ progress: 100, totalBytesWritten: 1, totalBytesExpectedToWrite: 1 }); } catch (e) {} }); done(null); };
+      s.onerror = () => {
+        if (CFG.debug) console.log('[wxgame] subpackage load error', name, retried ? '(已重试)' : '');
+        subpackageLoaded.delete(name);
+        if (!retried && ensureSubpackageFromCache(name)) {
+          loadOnce(true);
+          return;
+        }
+        missingSubpackageHint(name, rootPath);
+        done({ errMsg: 'loadSubpackage:fail cannot load ' + rootPath });
+      };
+      headEl.appendChild(s);
+    };
+    loadOnce(false);
     return task;
   }
   if (W.wx) W.wx.loadSubpackage = loadSubpackage;
   W.wx && (W.wx.requirePlugin = requirePlugin);
+
+  // 缺分包提示：只说清「怎么把它补齐」，不假装成功（分包代码不在本地是真的没法跑）
+  const missingHintShown = new Set();
+  function missingSubpackageHint(name, rootPath) {
+    const key = String(name || rootPath || '');
+    if (!key || missingHintShown.has(key)) return;
+    missingHintShown.add(key);
+    const title = (W.__WXGAME__ && W.__WXGAME__.title) || '这个游戏';
+    showFatal('缺少分包 ' + key + '：请先在电脑微信里打开《' + title + '》并进入这个玩法一次（微信会把分包下到本机），'
+      + '然后回 FlashNest 重进这一关即可，FlashNest 会自动从微信缓存补齐，不用重新添加游戏。');
+  }
 
   // 错误提示条
   function showFatal(msg) {
