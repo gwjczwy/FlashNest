@@ -14,6 +14,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Menu;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -32,6 +33,7 @@ import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.ScrollView;
@@ -155,19 +157,28 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     // 本地游戏页
     // ------------------------------------------------------------------
+    private FrameLayout listWrap;
+    private boolean dragging = false;
+    private int dragPos = -1;
+    private View dragOverlay = null;
+    private int dragTouchOffset = 0;
+    private long lastDeleteAt = 0;
+    private String lastDeleteId = "";
+    private final Map<String, Bitmap> coverCache = new HashMap<>();
+
     private View buildLocalPage() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0xFF0B100E);
 
         localHead = new TextView(this);
-        localHead.setText("已经收进本地的游戏，断网也能直接玩。点卡片开始游戏，长按可以重命名或删除。");
+        localHead.setText("已保存的游戏，断网也能直接玩 · 长按拖动排序 · 删除连点两次");
         localHead.setTextColor(0xFF8FA69A);
         localHead.setTextSize(12.5f);
         localHead.setPadding(dp(16), dp(12), dp(16), dp(8));
         page.addView(localHead);
 
-        FrameLayout listWrap = new FrameLayout(this);
+        listWrap = new FrameLayout(this);
         listView = new ListView(this);
         listView.setDivider(null);
         listView.setDividerHeight(0);
@@ -176,6 +187,7 @@ public class MainActivity extends Activity {
         listView.setAdapter(adapter);
         listView.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (position < 0 || position >= games.size()) return;
                 Game g = games.get(position);
                 Intent it = new Intent(MainActivity.this, PlayActivity.class);
                 it.putExtra(PlayActivity.EXTRA_ID, g.id);
@@ -184,7 +196,32 @@ public class MainActivity extends Activity {
         });
         listView.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
             public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
-                showGameMenu(games.get(position));
+                startDrag(position, view);
+                return true;
+            }
+        });
+        listView.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View v, MotionEvent event) {
+                if (!dragging) return false;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_MOVE: {
+                        dragOverlay(event.getRawY());
+                        int newPos = positionForRawY(event.getRawY());
+                        android.util.Log.d("FlashNestDrag", "move rawY=" + event.getRawY() + " newPos=" + newPos + " dragPos=" + dragPos);
+                        if (newPos >= 0 && newPos < games.size() && newPos != dragPos) {
+                            Game moved = games.remove(dragPos);
+                            games.add(newPos, moved);
+                            dragPos = newPos;
+                            adapter.notifyDataSetChanged();
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL: {
+                        endDrag();
+                        return true;
+                    }
+                }
                 return true;
             }
         });
@@ -192,7 +229,7 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         emptyView = new TextView(this);
-        emptyView.setText("本地还没有游戏。\n到「在线站点」打开 4399 或 7k7k，点进任意一个 Flash 小游戏，右上角点「保存到本地」就能收进来。");
+        emptyView.setText("本地还没有游戏。\n到「在线站点」打开 4399 或 7k7k，点进一个游戏，右上角点「保存到本地」就能收进来。");
         emptyView.setTextColor(0xFF8FA69A);
         emptyView.setTextSize(14);
         emptyView.setGravity(Gravity.CENTER);
@@ -206,58 +243,133 @@ public class MainActivity extends Activity {
     }
 
     private void refreshLocal() {
-        games = new ArrayList<>(store.list());
+        List<Game> list = store.list();
+        List<String> order = loadOrder();
+        final Map<String, Integer> idx = new HashMap<>();
+        for (int i = 0; i < order.size(); i++) idx.put(order.get(i), i);
+        java.util.Collections.sort(list, new java.util.Comparator<Game>() {
+            public int compare(Game a, Game b) {
+                int ia = idx.containsKey(a.id) ? idx.get(a.id) : Integer.MAX_VALUE;
+                int ib = idx.containsKey(b.id) ? idx.get(b.id) : Integer.MAX_VALUE;
+                if (ia != ib) return Integer.compare(ia, ib);
+                long ta = a.lastPlayedAt > 0 ? a.lastPlayedAt : a.createdAt;
+                long tb = b.lastPlayedAt > 0 ? b.lastPlayedAt : b.createdAt;
+                return Long.compare(tb, ta);
+            }
+        });
+        games = new ArrayList<>(list);
         if (adapter != null) adapter.notifyDataSetChanged();
         if (emptyView != null) emptyView.setVisibility(games.isEmpty() ? View.VISIBLE : View.GONE);
         if (listView != null) listView.setVisibility(games.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
-    private void showGameMenu(final Game g) {
-        final String[] items = {"重命名", "删除"};
-        new AlertDialog.Builder(this)
-                .setTitle(g.title)
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        if (which == 0) renameGame(g);
-                        else confirmDelete(g);
-                    }
-                })
-                .show();
+    private List<String> loadOrder() {
+        List<String> out = new ArrayList<>();
+        try {
+            String raw = prefs.getString("game_order", "");
+            if (raw == null || raw.isEmpty()) return out;
+            org.json.JSONArray arr = new org.json.JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String id = arr.optString(i, "");
+                if (!id.isEmpty()) out.add(id);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
     }
 
-    private void renameGame(final Game g) {
-        final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT);
-        input.setText(g.title);
-        new AlertDialog.Builder(this)
-                .setTitle("重命名")
-                .setView(input)
-                .setPositiveButton("确定", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        String t = input.getText().toString().trim();
-                        if (!t.isEmpty()) {
-                            g.title = t;
-                            store.save(g);
-                            refreshLocal();
-                        }
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+    private void saveOrder() {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray();
+            for (Game g : games) arr.put(g.id);
+            prefs.edit().putString("game_order", arr.toString()).apply();
+        } catch (Exception ignored) {
+        }
     }
 
-    private void confirmDelete(final Game g) {
-        new AlertDialog.Builder(this)
-                .setTitle("删除游戏")
-                .setMessage("要删除「" + g.title + "」吗？本地保存的文件会一起删掉。")
-                .setPositiveButton("删除", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        store.delete(g.id);
-                        refreshLocal();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+    // ---- 长按拖动调整顺序 ----
+    private void startDrag(int position, View row) {
+        android.util.Log.d("FlashNestDrag", "startDrag pos=" + position + " row=" + row);
+        if (position < 0 || position >= games.size() || row == null) return;
+        dragging = true;
+        dragPos = position;
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v != null) v.vibrate(35);
+        } catch (Exception ignored) {
+        }
+        // 复制一行盖在原位置上，跟着手指走
+        dragOverlay = adapter.getView(position, null, listView);
+        dragOverlay.setAlpha(0.92f);
+        try { dragOverlay.setElevation(dp(12)); } catch (Exception ignored) {}
+        int w = row.getWidth();
+        int h = row.getHeight();
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w > 0 ? w : FrameLayout.LayoutParams.MATCH_PARENT, h > 0 ? h : dp(72));
+        int[] rowLoc = new int[2];
+        row.getLocationInWindow(rowLoc);
+        int[] wrapLoc = new int[2];
+        listWrap.getLocationInWindow(wrapLoc);
+        lp.topMargin = rowLoc[1] - wrapLoc[1];
+        listWrap.addView(dragOverlay, lp);
+        dragTouchOffset = 0;
+    }
+
+    private int positionForRawY(float rawY) {
+        int[] loc = new int[2];
+        listView.getLocationInWindow(loc);
+        android.util.Log.d("FlashNestDrag", "posForRawY rawY=" + rawY + " loc=" + loc[0] + "," + loc[1]);
+        int x = listView.getWidth() / 2;
+        int y = (int) (rawY - loc[1]);
+        return listView.pointToPosition(x, y);
+    }
+
+    private void dragOverlay(float rawY) {
+        if (dragOverlay == null) return;
+        int[] wrapLoc = new int[2];
+        listWrap.getLocationInWindow(wrapLoc);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) dragOverlay.getLayoutParams();
+        lp.topMargin = (int) (rawY - wrapLoc[1]) - dp(36);
+        dragOverlay.setLayoutParams(lp);
+    }
+
+    private void endDrag() {
+        if (dragging) saveOrder();
+        dragging = false;
+        dragPos = -1;
+        if (dragOverlay != null && dragOverlay.getParent() != null) {
+            try { listWrap.removeView(dragOverlay); } catch (Exception ignored) {}
+        }
+        dragOverlay = null;
+        if (adapter != null) adapter.notifyDataSetChanged();
+    }
+
+    private FrameLayout.LayoutParams params(int width, int height) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(width, height);
+        return lp;
+    }
+
+    private Bitmap coverOf(Game g, int sizePx) {
+        String key = g.id + "/" + g.coverFile;
+        if (coverCache.containsKey(key)) return coverCache.get(key);
+        Bitmap bmp = null;
+        try {
+            if (g.coverFile != null && !g.coverFile.isEmpty()) {
+                File f = store.file(g.id, g.coverFile);
+                if (f != null && f.isFile()) {
+                    android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+                    o.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                    int sample = 1;
+                    while (o.outWidth / sample > sizePx * 2 && o.outHeight / sample > sizePx * 2) sample *= 2;
+                    o.inJustDecodeBounds = false;
+                    o.inSampleSize = sample;
+                    bmp = android.graphics.BitmapFactory.decodeFile(f.getAbsolutePath(), o);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        coverCache.put(key, bmp);
+        return bmp;
     }
 
     private class GameAdapter extends BaseAdapter {
@@ -273,33 +385,107 @@ public class MainActivity extends Activity {
             return i;
         }
 
-        public View getView(int i, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            if (convertView instanceof LinearLayout) {
-                row = (LinearLayout) convertView;
+        public View getView(final int i, View convertView, ViewGroup parent) {
+            Holder h;
+            if (convertView != null && convertView.getTag() instanceof Holder) {
+                h = (Holder) convertView.getTag();
+                convertView = h.row;
             } else {
-                row = new LinearLayout(MainActivity.this);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(16), dp(12), dp(16), dp(12));
+                h = new Holder();
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setPadding(dp(12), dp(8), dp(8), dp(8));
                 row.setBackgroundColor(0xFF0B100E);
-                row.setClickable(true);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                h.row = row;
+
+                h.icon = new ImageView(MainActivity.this);
+                h.icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                row.addView(h.icon, new LinearLayout.LayoutParams(dp(52), dp(52)));
+
+                LinearLayout texts = new LinearLayout(MainActivity.this);
+                texts.setOrientation(LinearLayout.VERTICAL);
+                texts.setPadding(dp(12), 0, dp(8), 0);
+                h.title = new TextView(MainActivity.this);
+                h.title.setTextColor(0xFFE9F2EC);
+                h.title.setTextSize(15.5f);
+                h.title.setSingleLine(true);
+                h.title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                h.meta = new TextView(MainActivity.this);
+                h.meta.setTextColor(0xFF7E9488);
+                h.meta.setTextSize(12);
+                h.meta.setSingleLine(true);
+                texts.addView(h.title);
+                texts.addView(h.meta);
+                row.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                h.del = new TextView(MainActivity.this);
+                h.del.setTextSize(12.5f);
+                h.del.setGravity(Gravity.CENTER);
+                h.del.setPadding(dp(10), dp(10), dp(10), dp(10));
+                h.del.setBackgroundColor(0xFF1B2A22);
+                h.del.setTextColor(0xFFB9C9C0);
+                row.addView(h.del, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+                row.setTag(h);
             }
-            TextView title = new TextView(MainActivity.this);
-            Game g = games.get(i);
-            title.setText(g.title);
-            title.setTextColor(0xFFE9F2EC);
-            title.setTextSize(15.5f);
-            String meta = (g.kind.equals("h5") ? "H5" : "SWF") + " · " + (g.site == null || g.site.isEmpty() ? "本地" : g.site)
+            final Game g = games.get(i);
+            h.title.setText(g.title);
+            String meta = (g.kind != null && g.kind.equals("h5") ? "H5" : "SWF")
+                    + " · " + (g.site == null || g.site.isEmpty() ? "本地" : g.site)
                     + " · " + formatSize(g.size);
-            TextView sub = new TextView(MainActivity.this);
-            sub.setText(meta);
-            sub.setTextColor(0xFF7E9488);
-            sub.setTextSize(12);
-            row.removeAllViews();
-            row.addView(title);
-            row.addView(sub);
-            return row;
+            h.meta.setText(meta);
+
+            Bitmap bmp = coverOf(g, dp(52));
+            if (bmp != null) {
+                h.icon.setImageBitmap(bmp);
+            } else {
+                h.icon.setImageDrawable(null);
+                h.icon.setBackgroundColor(0xFF1B2A22);
+            }
+
+            boolean armed = g.id.equals(lastDeleteId);
+            h.del.setText(armed ? "再点一次" : "删除");
+            h.del.setTextColor(armed ? 0xFFFFD9D9 : 0xFFB9C9C0);
+            h.del.setBackgroundColor(armed ? 0xFF3A1E1E : 0xFF1B2A22);
+            h.del.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    long now = System.currentTimeMillis();
+                    android.util.Log.d("FlashNestDel", "delTap id=" + g.id + " armed=" + g.id.equals(lastDeleteId) + " dt=" + (now - lastDeleteAt));
+                    if (g.id.equals(lastDeleteId) && now - lastDeleteAt < 3000) {
+                        lastDeleteId = "";
+                        lastDeleteAt = 0;
+                        store.delete(g.id);
+                        android.util.Log.d("FlashNestDel", "deleted id=" + g.id);
+                        coverCache.remove(g.id + "/" + g.coverFile);
+                        refreshLocal();
+                        toast("已删除：" + g.title);
+                    } else {
+                        lastDeleteId = g.id;
+                        lastDeleteAt = now;
+                        adapter.notifyDataSetChanged();
+                        listView.postDelayed(new Runnable() {
+                            public void run() {
+                                if (g.id.equals(lastDeleteId) && System.currentTimeMillis() - lastDeleteAt >= 2900) {
+                                    lastDeleteId = "";
+                                    lastDeleteAt = 0;
+                                    adapter.notifyDataSetChanged();
+                                }
+                            }
+                        }, 3000);
+                    }
+                }
+            });
+            return h.row;
         }
+    }
+
+    private static class Holder {
+        LinearLayout row;
+        ImageView icon;
+        TextView title;
+        TextView meta;
+        TextView del;
     }
 
     private static String formatSize(long bytes) {
@@ -608,10 +794,12 @@ public class MainActivity extends Activity {
                     info.title = "";
                 }
                 if (info.href == null || info.href.isEmpty()) info.href = webUrl;
+                android.util.Log.d("FlashNestSave", "href=" + info.href + " title=" + info.title + " gp=" + info.gamePath + " ws=" + info.webServer + " gp7=" + info.gamePath7k + " h5=" + info.isHTML5 + " swf=" + info.swf + " sniffed=" + sniffed.size());
                 new Thread(new Runnable() {
                     public void run() {
                         try {
                             final Game g = Saver.saveFromInfo(store, info, sniffed);
+                            android.util.Log.d("FlashNestSave", "saved kind=" + g.kind + " id=" + g.id + " title=" + g.title);
                             runOnUiThread(new Runnable() {
                                 public void run() {
                                     resetSaveBtn();
@@ -620,6 +808,7 @@ public class MainActivity extends Activity {
                             });
                         } catch (final Exception e) {
                             final String msg = e.getMessage() == null ? String.valueOf(e) : e.getMessage();
+                            android.util.Log.d("FlashNestSave", "save FAIL: " + msg);
                             runOnUiThread(new Runnable() {
                                 public void run() {
                                     resetSaveBtn();

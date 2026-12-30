@@ -323,7 +323,8 @@ cargo build --release -p wx-dump-cli --locked
 - **保存到本地**：点右上角「保存到本地」 —— 4399 用页内 `_strGamePath` / `webServer` 拼出 SWF 地址；7k7k 用 `gameInfo.gamePath`；再兜底用 `embed/object/param` 和 WebView 实际请求到的 `.swf`。SWF 保存到 App 私有目录 `files/games/<id>/game.swf`。
 - **H5 游戏**：浏览时 `shouldInterceptRequest` 会把请求到的资源顺手缓存在 `files/netcache`，保存 H5 时按 URL 目录结构镜像进 `files/games/<id>/h5/<host>/<path>`，离线用本地服务重放；页面里写死绝对地址的请求也会被播放页的 `shouldInterceptRequest` 映射回本地镜像。
 - **离线播放**：App 内 127.0.0.1 的 `LocalServer` 提供 `/p/<id>` 播放页、`/r/*`（Ruffle，直接用仓库里的 `src/vendor/ruffle`）、`/g/<id>/*` 游戏文件、`/h5/<id>/*` H5 镜像。SWF 用 Ruffle 播放，断网可玩。
-- **虚拟按键**：播放页左下角固定上下左右方向键（`ArrowUp/Left/Right/Down`），右下角是自定义按键（默认 跳跃=Space、A、S、D），点右上角「按键」可增删、改名、改键值（都在页面内完成，存 `localStorage`，所有游戏通用）。按键直接向 `<ruffle-player>` 派发 `KeyboardEvent`（带 `key`/`code`/`keyCode`）。
+- **屏幕适配（重点）**：手机以「全屏、少窗口、少按钮」为原则。SWF 用 Ruffle 播放，Ruffle 初始化后读取舞台元数据自动把屏幕旋到横/竖屏；H5 游戏读取 iframe 里画布/文档尺寸自动定方向，内容尽量贴合屏幕、避免大黑边。右上角一个小圆钮拉出自适应工具条（返回 / 旋转 / 适应屏幕 / 隐藏，几秒自动收起），支持双指缩放。
+- **虚拟按键（默认隐藏）**：方向键 + 自定义按键默认收起（简单点击/拖拽的 H5、Flash 游戏用不到），点右上角「按键」才展开；需键盘操作的游戏本版不重点适配（手机上没物理键盘）。
 - **静音按钮**：播放页右上角「静音 / 取消静音」，写 Ruffle 播放器 `volume`。
 
 构建（需要 JDK 17+ 与 Android SDK platform 34 / build-tools 34）：

@@ -110,7 +110,8 @@ public class PlayPage {
         b.append("      stage.appendChild(player); playerEl=player;\n");
         b.append("      var p=typeof player.load==='function'?player:(typeof player.ruffle==='function'?player.ruffle():player);\n");
         b.append("      var r=p.load({url:").append(jsStr(swfUrl)).append("});\n");
-        b.append("      if(r&&typeof r.then==='function'){ r.then(function(){loading.classList.add('hide');}).catch(function(e){fail(e&&e.message?e.message:e);}); }\n");
+        b.append("      function reportDims(){ try{ var md=p.metadata; if(md&&md.width&&window.FlashNest&&window.FlashNest.setOrientation){ window.FlashNest.setOrientation(md.width, md.height); return true; } }catch(e){} return false; }\n");
+        b.append("      if(r&&typeof r.then===\'function\'){ r.then(function(){ loading.classList.add(\'hide\'); for(var n=0;n<20&&!reportDims();n++){ setTimeout(reportDims,300*n); } }).catch(function(e){fail(e&&e.message?e.message:e);}); }\n");
         b.append("      setTimeout(function(){loading.classList.add('hide');},4000);\n");
         b.append("      applyMuted();\n");
         b.append("    }catch(e){ fail(e&&e.message?e.message:e); }\n");
@@ -158,7 +159,11 @@ public class PlayPage {
         b.append("      list.appendChild(row);\n");
         b.append("    });\n");
         b.append("  }\n");
-        b.append("  document.getElementById('vkBtn').onclick=function(){ renderPanel(); panel.classList.add('show'); };\n");
+        b.append("  // 虚拟键盘（方向键+自定义按键）默认收起：简单点击/拖拽的 H5、Flash 游戏用不到，点「按键」再展开\n");
+        b.append("  var keypadOn=false;\n");
+        b.append("  function paintKeypad(){ document.getElementById('dpad').style.display=keypadOn?'block':'none'; document.getElementById('vkeys').style.display=keypadOn?'flex':'none'; }\n");
+        b.append("  document.getElementById('vkBtn').onclick=function(){ keypadOn=!keypadOn; if(keypadOn) renderPanel(); paintKeypad(); };\n");
+        b.append("  paintKeypad();\n");
         b.append("  document.getElementById('kclose').onclick=function(){ panel.classList.remove('show'); };\n");
         b.append("  document.getElementById('kadd').onclick=function(){\n");
         b.append("    var nm=document.getElementById('kname').value.trim(); var cd=document.getElementById('kcode').value.trim();\n");

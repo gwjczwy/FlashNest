@@ -140,9 +140,22 @@ public class Saver {
     }
 
     public static String cleanTitle(String raw) {
-        String t = raw == null ? "" : raw.trim();
-        t = t.replaceAll("\\s*[_|｜]\\s*[^_|｜]*(?:小游戏|游戏|7k7k|4399)[^_|｜]*$", "");
+        String t = raw == null ? "" : raw.replaceAll("\\s+", " ").trim();
+        if (t.isEmpty()) return "";
+        // 与桌面版 parse/html.js 的 cleanSiteTitle 同一套规则：
+        // "邪恶夜晚4小游戏,在线玩,4399小游戏" -> "邪恶夜晚4"
+        // "消了个羊_消了个羊html5游戏在线玩" -> "消了个羊"
+        t = t.replaceAll("[_|｜]\\s*[^_|｜]*(?:小游戏|游戏|7k7k|4399)[^_|｜]*$", "");
         t = t.replaceAll("\\s*[-–—]\\s*(?:4399|7k7k|17yy|7724|小游戏).*$", "");
+        int comma = t.indexOf(',');
+        int comma2 = t.indexOf('，');
+        int cut = -1;
+        if (comma >= 0) cut = comma;
+        if (comma2 >= 0 && (cut < 0 || comma2 < cut)) cut = comma2;
+        if (cut >= 0) t = t.substring(0, cut);
+        t = t.replaceAll("(?:小游戏)?(?:在线玩|游戏在线玩|小游戏大全|html5游戏在线玩)$", "");
+        t = t.replaceAll("[_|｜].*$", "");
+        t = t.replaceAll("(?:小游戏|在线玩)$", "");
         t = t.replaceAll("^\\s*(?:4399|7k7k)\\s*", "");
         t = t.replaceAll("[\\r\\n]+", " ").trim();
         if (t.length() > 60) t = t.substring(0, 60);
