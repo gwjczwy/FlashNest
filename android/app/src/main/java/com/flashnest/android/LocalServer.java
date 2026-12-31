@@ -141,9 +141,17 @@ public class LocalServer {
             if ("h5".equals(g.kind) && g.h5Entry != null && !g.h5Entry.isEmpty()) {
                 // 优先用原始入口 URL 加载，让游戏外壳看到自己的 4399/7k7k 域名（域名校验通过）；
                 // 该 URL 的请求会被 PlayActivity.shouldInterceptRequest 拦截到本地镜像。
-                String src = (g.h5Url != null && !g.h5Url.isEmpty())
-                        ? g.h5Url
-                        : "/h5/" + GameStore.safeId(g.id) + "/" + g.h5Entry;
+                String src;
+                if (g.h5Url != null && !g.h5Url.isEmpty()) {
+                    src = g.h5Url;
+                } else if (g.h5Entry != null && g.h5Entry.startsWith("http")) {
+                    src = g.h5Entry;
+                } else if (g.h5Entry != null && !g.h5Entry.isEmpty()) {
+                    // 老存档没有 h5Url：h5Entry 形如 "host/path"，拼回 https:// 让它也走域名伪装
+                    src = "https://" + g.h5Entry;
+                } else {
+                    src = "/h5/" + GameStore.safeId(g.id) + "/" + g.h5Entry;
+                }
                 html = PlayPage.h5Html(g, src);
             } else {
                 html = PlayPage.swfHtml(g, "/g/" + GameStore.safeId(g.id) + "/" + g.entryFile);
