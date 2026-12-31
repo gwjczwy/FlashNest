@@ -83,6 +83,7 @@ public class MainActivity extends Activity {
     private FrameLayout onlineRoot;
 
     private SharedPreferences prefs;
+    private String pendingUrl = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -93,6 +94,11 @@ public class MainActivity extends Activity {
         NetRecord.init(this);
         buildUi();
         switchTab(TAB_LOCAL);
+        // 支持外部打开指定链接（deep link）：debug 或用户粘贴链接直达
+        String openUrl = getIntent() != null ? getIntent().getStringExtra("url") : null;
+        if (openUrl != null && !openUrl.isEmpty()) {
+            navigateTo(openUrl);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -678,7 +684,12 @@ public class MainActivity extends Activity {
         slp.setMargins(0, 0, dp(12), dp(72));
         frame.addView(saveBtn, slp);
 
-        web.loadUrl(HOME_4399);
+        if (pendingUrl != null) {
+            web.loadUrl(pendingUrl);
+            pendingUrl = null;
+        } else {
+            web.loadUrl(HOME_4399);
+        }
         return frame;
     }
 
@@ -694,7 +705,11 @@ public class MainActivity extends Activity {
         String url = raw == null ? "" : raw.trim();
         if (url.isEmpty()) return;
         if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
-        if (web != null) web.loadUrl(url);
+        if (web != null) {
+            web.loadUrl(url);
+        } else {
+            pendingUrl = url; // 在线 WebView 还没建好，先存着
+        }
     }
 
     private WebResourceResponse wrapResponse(NetCapture.Fetched f) {

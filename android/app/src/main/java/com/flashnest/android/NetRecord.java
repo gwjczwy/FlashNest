@@ -143,6 +143,7 @@ public class NetRecord {
             }
             e.status = status;
             e.isJs = url.toLowerCase(Locale.ROOT).endsWith(".js") || url.contains("log.js");
+            android.util.Log.d("FNREC", "record " + url + " size=" + (body==null?0:body.length));
             if (contentType != null) {
                 String ct = contentType;
                 int semi = ct.indexOf(';');
