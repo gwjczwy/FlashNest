@@ -51,23 +51,41 @@ public class NetRecord {
         return false;
     }
 
-    /** 是否为框架接口（而非游戏资源）。粗略判断：路径里有接口特征，或返回类型是脚本/JSON 的域。 */
+    /**
+     * 是否为框架接口（而非游戏资源 / 页面）。
+     * 规则：只匹配「外壳后端」的子域/路径（纯 API），绝不匹配主站页面 www.4399.com、CDN 资源、HTML/图片/媒体。
+     */
     public static boolean isFrameworkApi(String host, String path) {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT);
         String p = path == null ? "" : path.toLowerCase(Locale.ROOT);
-        if (isFrameworkHost(host)) {
-            // 图片/媒体/字体/压缩包等静态资源不算框架接口（是游戏资源，走镜像）
-            if (p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".gif")
-                    || p.endsWith(".webp") || p.endsWith(".mp3") || p.endsWith(".mp4") || p.endsWith(".ogg")
-                    || p.endsWith(".wav") || p.endsWith(".woff") || p.endsWith(".woff2") || p.endsWith(".ttf")
-                    || p.endsWith(".zip") || p.endsWith(".bin") || p.endsWith(".br")) return false;
-            return true; // 其余当接口
+
+        // 主站页面 / CDN / 静态资源：不算框架接口
+        if (h.startsWith("www.")) return false;
+        if (h.startsWith("sxiao.") || h.startsWith("s8.") || h.startsWith("s9.")) return false; // 4399 游戏 CDN
+        if (h.endsWith(".5054399.com") || h.startsWith("imga") || h.startsWith("webpic.")) return false; // 图片 CDN
+        if (h.endsWith("7k7kimg.cn") || h.endsWith("7k7kjs.cn")) return false;
+        if (p.endsWith(".html") || p.endsWith(".htm")) return false; // 页面 HTML 走镜像
+        if (p.endsWith(".js")) {
+            // 纯统计 log.js 算框架；游戏逻辑 js 不算（走镜像）
+            return p.contains("statistics_") || p.contains("log.js");
         }
-        // 7k7k 某些 js 是游戏逻辑，不算框架；这里宽松一点，交给 URL 查重
-        return h.contains("api.") || p.contains("/api/") || p.contains("/intermodal/")
-                || p.contains("/usercenter/") || p.contains("/html5/config/") || p.contains("/user_id/")
-                || p.contains("/statistics_") || p.contains("interface.php");
+        if (p.endsWith(".png") || p.endsWith(".jpg") || p.endsWith(".jpeg") || p.endsWith(".gif")
+                || p.endsWith(".webp") || p.endsWith(".mp3") || p.endsWith(".mp4") || p.endsWith(".ogg")
+                || p.endsWith(".wav") || p.endsWith(".woff") || p.endsWith(".woff2") || p.endsWith(".ttf")
+                || p.endsWith(".zip") || p.endsWith(".bin") || p.endsWith(".br")) return false;
+
+        // 纯后端 API 子域：h.api / api.h5wan / stat.api / save.api / pl / my / gprp / 以及显式接口路径
+        if (h.equals("h.api.4399.com")) return true;
+        if (h.equals("api.h5wan.4399sj.com")) return true;
+        if (h.equals("stat.api.4399.com")) return true;
+        if (h.equals("save.api.4399.com")) return true;
+        if (h.equals("pl.4399.com")) return true;
+        if (h.equals("my.4399.com")) return true;
+        if (h.equals("gprp.4399.com")) return true;
+        if (p.contains("/intermodal/") || p.contains("/usercenter/") || p.contains("/html5/config/")
+                || p.contains("/user_id/") || p.contains("interface.php")) return true;
+        return false;
     }
 
     public static synchronized void init(Context ctx) {

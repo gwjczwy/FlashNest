@@ -186,9 +186,11 @@ public class PlayActivity extends Activity {
 
             private boolean isSiteHost(String host) {
                 String h = host == null ? "" : host.toLowerCase(java.util.Locale.ROOT);
-                return h.endsWith("4399.com") || h.endsWith("4399sj.com") || h.endsWith("h5wan.4399sj.com")
-                        || h.endsWith("4399api.com") || h.endsWith("7k7k.com") || h.endsWith("7k7kimg.cn")
-                        || h.endsWith("7k7kjs.cn") || h.endsWith("flash.7k7k.com") || h.endsWith("qike.7k7k.com");
+                // 只对已在本地镜像里的站点域兜底空内容；www 主站/未镜像的不拦，交给原网络
+                return h.endsWith("h5wan.4399sj.com") || h.endsWith(".4399sj.com")
+                        || h.endsWith("7k7k.com") || h.endsWith("7k7kimg.cn")
+                        || h.endsWith("7k7kjs.cn") || h.equals("flash.7k7k.com") || h.equals("qike.7k7k.com")
+                        || h.endsWith(".4399api.com") || h.equals("sxiao.4399.com");
             }
 
             private String apiMockResponse(String host, String path) {
