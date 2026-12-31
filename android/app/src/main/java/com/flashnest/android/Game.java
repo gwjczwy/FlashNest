@@ -14,6 +14,8 @@ public class Game {
     public String entryFile = "game.swf";
     /** H5 入口在本地镜像里的相对路径（kind=h5 时） */
     public String h5Entry = "";
+    /** H5 入口的原始 URL（离线播放时用它伪装成原域名，让外壳域名校验通过） */
+    public String h5Url = "";
     public String coverFile = "";
     public long size = 0;
     public long createdAt = 0;
@@ -32,6 +34,7 @@ public class Game {
             o.put("kind", kind);
             o.put("entryFile", entryFile);
             o.put("h5Entry", h5Entry);
+            o.put("h5Url", h5Url);
             o.put("coverFile", coverFile);
             o.put("size", size);
             o.put("createdAt", createdAt);
@@ -55,6 +58,7 @@ public class Game {
         g.kind = o.optString("kind", "swf");
         g.entryFile = o.optString("entryFile", "game.swf");
         g.h5Entry = o.optString("h5Entry", "");
+        g.h5Url = o.optString("h5Url", "");
         g.coverFile = o.optString("coverFile", "");
         g.size = o.optLong("size", 0);
         g.createdAt = o.optLong("createdAt", 0);

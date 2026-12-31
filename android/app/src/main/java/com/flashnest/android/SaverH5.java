@@ -80,6 +80,7 @@ public class SaverH5 {
         g.pageUrl = pageUrl;
         g.kind = "h5";
         g.h5Entry = NetCapture.mirrorPath(entry);
+        g.h5Url = entry;
         g.size = totalBytes;
         g.createdAt = System.currentTimeMillis();
         g.width = 0;

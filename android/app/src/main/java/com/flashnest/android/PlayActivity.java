@@ -21,6 +21,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 
@@ -79,29 +80,75 @@ public class PlayActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                // H5 镜像里若还有写死绝对地址的请求（比如 https://flash.7k7k.com/.../a.js），
-                // 用同一 URL 目录结构在本地镜像里找同名文件，离线也能拿到。
                 try {
-                    if (game.kind != null && game.kind.equals("h5")) {
-                        String url = request.getUrl().toString();
-                        if (url.startsWith("https://") || url.startsWith("http://")) {
-                            String host = request.getUrl().getHost();
-                            if (host != null && !host.equals("127.0.0.1") && !host.equals("localhost")) {
-                                String rel = NetCapture.mirrorPath(url);
-                                if (rel != null && !rel.isEmpty() && !rel.contains("..")) {
-                                    File f = store.file(id, "h5/" + rel);
-                                    if (f != null && f.isFile()) {
-                                        String mime = NetCapture.guessMime(url);
-                                        FileInputStream in = new FileInputStream(f);
-                                        return new WebResourceResponse(mime, mime.startsWith("text/") ? "utf-8" : null, in);
-                                    }
-                                }
-                            }
+                    if (game.kind == null || !game.kind.equals("h5")) return null;
+                    String url = request.getUrl().toString();
+                    if (!url.startsWith("https://") && !url.startsWith("http://")) return null;
+                    String host = request.getUrl().getHost();
+                    if (host == null || host.equals("127.0.0.1") || host.equals("localhost")) return null;
+                    String path = request.getUrl().getPath() == null ? "" : request.getUrl().getPath();
+
+                    // 平台 API / 上报 / 登录 / 存档接口：本地假应答，避免外壳因网络错误卡住或黑屏
+                    if (isPlatformApi(host, path)) {
+                        String data = apiMockResponse(host, path);
+                        return new WebResourceResponse("application/json; charset=utf-8", "utf-8",
+                                new ByteArrayInputStream(data.getBytes("UTF-8")));
+                    }
+
+                    // 资源：先在本机镜像里找（镜像里覆盖了原站的 URL 目录结构）
+                    String rel = NetCapture.mirrorPath(url);
+                    if (rel != null && !rel.isEmpty() && !rel.contains("..")) {
+                        File f = store.file(id, "h5/" + rel);
+                        if (f != null && f.isFile()) {
+                            String mime = NetCapture.guessMime(url);
+                            FileInputStream in = new FileInputStream(f);
+                            String enc = mime.startsWith("text/") ? "utf-8" : null;
+                            return new WebResourceResponse(mime, enc, in);
                         }
+                    }
+                    // 平台域名下的资源没镜像到：返回空内容，避免整页崩掉
+                    if (isSiteHost(host)) {
+                        String mime = NetCapture.guessMime(url);
+                        return new WebResourceResponse(mime, mime.startsWith("text/") ? "utf-8" : null,
+                                new ByteArrayInputStream(new byte[0]));
                     }
                 } catch (Exception ignored) {
                 }
                 return null;
+            }
+
+            private boolean isPlatformApi(String host, String path) {
+                String h = host == null ? "" : host.toLowerCase(java.util.Locale.ROOT);
+                String p = path == null ? "" : path.toLowerCase(java.util.Locale.ROOT);
+                if (h.contains("h.api.4399.com")) return true;
+                if (h.contains("api.h5wan.4399sj.com")) return true;
+                if (h.contains("save.api.4399.com")) return true;
+                if (h.contains("stat.api.4399.com")) return true;
+                if (h.contains("gprp.4399.com")) return true;
+                if (h.contains("my.4399.com") && p.startsWith("/fapi/")) return true;
+                if (p.startsWith("/intermodal/")) return true;
+                if (p.startsWith("/usercenter/")) return true;
+                if (p.startsWith("/html5/config/")) return true;
+                if (p.startsWith("/user_id/")) return true;
+                return false;
+            }
+
+            private boolean isSiteHost(String host) {
+                String h = host == null ? "" : host.toLowerCase(java.util.Locale.ROOT);
+                return h.endsWith("4399.com") || h.endsWith("4399sj.com") || h.endsWith("h5wan.4399sj.com")
+                        || h.endsWith("4399api.com") || h.endsWith("7k7k.com") || h.endsWith("7k7kimg.cn")
+                        || h.endsWith("7k7kjs.cn") || h.endsWith("flash.7k7k.com") || h.endsWith("qike.7k7k.com");
+            }
+
+            private String apiMockResponse(String host, String path) {
+                String p = path == null ? "" : path;
+                // 用户信息 / 登录状态：给出一个默认已登录空用户，让外壳不再等 / 不弹登录
+                if (p.contains("intermodal/user/mini2") || p.contains("user/") || p.contains("/mini2")
+                        || p.contains("user_id/")) {
+                    return "{\"code\":0,\"msg\":\"ok\",\"data\":{\"uid\":\"0\",\"userid\":\"0\",\"sdkid\":\"0\",\"nickname\":\"local\"}}";
+                }
+                // 其余一律成功空对象
+                return "{}";
             }
 
             @Override
