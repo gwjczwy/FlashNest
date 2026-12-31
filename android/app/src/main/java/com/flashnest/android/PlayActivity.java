@@ -94,10 +94,25 @@ public class PlayActivity extends Activity {
                     // 跨域请求（游戏在 sxiao.4399.com，API 在 h.api.4399.com）会先发 OPTIONS 预检，
                     // 必须回 200 并带 CORS 头，真正的 GET/POST 也要带 Access-Control-Allow-Origin 才不报 CORS。
                     if (isPlatformApi(host, path)) {
+                        android.util.Log.d("FNAPI", "mock " + request.getMethod() + " " + url + " host=" + host + " path=" + path);
                         String method = request.getMethod();
+                        // 外壳的请求带凭据（withCredentials），CORS 不允许回 '*'，要回映具体来源
+                        String origin = "*";
                         Map<String, String> headers = new HashMap<String, String>();
-                        headers.put("Access-Control-Allow-Origin", "*");
-                        headers.put("Access-Control-Allow-Headers", "content-type, x-requested-with, authorization");
+                        try {
+                            java.util.Map<String, String> reqHeaders = request.getRequestHeaders();
+                            String oh = reqHeaders.get("Origin");
+                            if (oh != null && !oh.isEmpty()) origin = oh;
+                            // 预检会带 Access-Control-Request-Headers，直接把它原样回映，外壳发什么头就允许什么头
+                            String reqH = reqHeaders.get("Access-Control-Request-Headers");
+                            if (reqH != null && !reqH.isEmpty()) {
+                                headers.put("Access-Control-Allow-Headers", reqH);
+                            }
+                        } catch (Exception ignored) {}
+                        headers.put("Access-Control-Allow-Origin", origin);
+                        if (!headers.containsKey("Access-Control-Allow-Headers")) {
+                            headers.put("Access-Control-Allow-Headers", "*");
+                        }
                         headers.put("Access-Control-Allow-Methods", "GET,POST,OPTIONS,PUT,DELETE");
                         headers.put("Access-Control-Allow-Credentials", "true");
                         if (method != null && method.equalsIgnoreCase("OPTIONS")) {
@@ -105,7 +120,8 @@ public class PlayActivity extends Activity {
                                     new ByteArrayInputStream(new byte[0]));
                         }
                         String data = apiMockResponse(host, path);
-                        return new WebResourceResponse("application/json", "utf-8", 200, "OK", headers,
+                        String ct = path.endsWith(".js") ? "application/javascript" : "application/json";
+                        return new WebResourceResponse(ct, "utf-8", 200, "OK", headers,
                                 new ByteArrayInputStream(data.getBytes("UTF-8")));
                     }
 
@@ -115,6 +131,14 @@ public class PlayActivity extends Activity {
                         File f = store.file(id, "h5/" + rel);
                         if (f != null && f.isFile()) {
                             String mime = NetCapture.guessMime(url);
+                            if (mime.startsWith("text/html")) {
+                                // 注入 window.Game 让 H5MINI 外壳拿到 gameId/游戏信息（外壳会读 window.Game.getGameInfo()）
+                                byte[] bytes = GameStore.readBytes(new FileInputStream(f));
+                                String html = new String(bytes, "UTF-8");
+                                String injected = injectGameGlobal(html);
+                                return new WebResourceResponse("text/html", "utf-8",
+                                        new ByteArrayInputStream(injected.getBytes("UTF-8")));
+                            }
                             FileInputStream in = new FileInputStream(f);
                             String enc = mime.startsWith("text/") ? "utf-8" : null;
                             return new WebResourceResponse(mime, enc, in);
@@ -139,6 +163,10 @@ public class PlayActivity extends Activity {
                 if (h.contains("save.api.4399.com")) return true;
                 if (h.contains("stat.api.4399.com")) return true;
                 if (h.contains("gprp.4399.com")) return true;
+                if (h.equals("pl.4399.com")) return true;
+                if (h.equals("my.4399.com")) return true;
+                if (h.endsWith(".pl.4399.com")) return true;
+                if (h.endsWith(".my.4399.com")) return true;
                 if (h.contains("my.4399.com") && p.startsWith("/fapi/")) return true;
                 if (p.startsWith("/intermodal/")) return true;
                 if (p.startsWith("/usercenter/")) return true;
@@ -156,13 +184,47 @@ public class PlayActivity extends Activity {
 
             private String apiMockResponse(String host, String path) {
                 String p = path == null ? "" : path;
-                // 用户信息 / 登录状态：给出一个默认已登录空用户，让外壳不再等 / 不弹登录
-                if (p.contains("intermodal/user/mini2") || p.contains("user/") || p.contains("/mini2")
-                        || p.contains("user_id/")) {
-                    return "{\"code\":0,\"msg\":\"ok\",\"data\":{\"uid\":\"0\",\"userid\":\"0\",\"sdkid\":\"0\",\"nickname\":\"local\"}}";
+                if (p.contains("intermodal/user/mini2") || p.contains("/mini2")
+                        || p.contains("user_id/") || p.contains("/user/")) {
+                    // H5MINI 外壳 /intermodal/user/mini2 期望：code=10000/10005, extra.loginRealNameLevel, data.user
+                    String gid = "0";
+                    if (game.pageUrl != null) {
+                        java.util.regex.Matcher gm = java.util.regex.Pattern.compile("(\\d+)\\.").matcher(game.pageUrl);
+                        if (gm.find()) gid = gm.group(1);
+                    }
+                                        return "{\"code\":10000,\"extra\":{\"loginRealNameLevel\":0,\"regRealNameLevel\":0},\"data\":{\"user\":{\"userId\":\"0\",\"userName\":\"本地用户\",\"displayName\":\"本地用户\",\"accessToken\":\"local\",\"sign\":\"\",\"userInfo4399H5\":\"\",\"cert\":1,\"type\":\"0\"},\"game\":{\"gameId\":\"" + gid + "\",\"mainId\":\"" + gid + "\"},\"share\":{\"icon\":\"about:blank\",\"description\":\"本地游戏\"},\"loginUrl\":\"\",\"wapLoginUrl\":\"\",\"archive\":null,\"appGuide\":[]}}";
+            }
+                // 统计/日志类是 .js 脚本（jsonp），浏览器会当 JS 执行，必须返回空脚本而不是 JSON
+                if (path.endsWith(".js")) {
+                    return ";/* flashnest mock */";
                 }
-                // 其余一律成功空对象
-                return "{}";
+                // 其余一律成功：给一个带通用字段的默认对象，外壳读到 code/data.status/extra 等不会崩
+                return "{\"code\":0,\"msg\":\"ok\",\"extra\":{\"loginRealNameLevel\":0,\"regRealNameLevel\":0},\"data\":{\"status\":0,\"user\":{\"userId\":\"0\",\"userName\":\"本地用户\",\"displayName\":\"本地用户\",\"accessToken\":\"local\",\"sign\":\"\",\"userInfo4399H5\":\"\",\"cert\":1,\"type\":\"0\"},\"game\":{\"gameId\":\"0\",\"mainId\":\"0\"},\"share\":{\"icon\":\"about:blank\",\"description\":\"本地游戏\"}}}";
+            }
+
+            private String injectGameGlobal(String html) {
+                String gameId = "0";
+                String gameName = game.title != null ? game.title : "";
+                String gameIcon = "";
+                String gameLink = "";
+                if (game.pageUrl != null) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d+)\\.").matcher(game.pageUrl);
+                    if (m.find()) gameId = m.group(1);
+                    gameLink = game.pageUrl;
+                }
+                if (gameName == null || gameName.isEmpty()) gameName = "本地游戏";
+String script = "<script>window.Game=window.Game||{};window.Game.getGameInfo=function(){return JSON.stringify({game_id:\"" + escJs(gameId) + "\",main_id:\"" + escJs(gameId) + "\",title:\"" + escJs(gameName) + "\",mainId:\"" + escJs(gameId) + "\",icon:\"" + escJs(gameIcon) + "\",link:\"" + escJs(gameLink) + "\"});};window.Game.isCollectGame=function(){return false;};</script>";
+                int idx = html.indexOf("<head");
+                if (idx >= 0) {
+                    int end = html.indexOf('>', idx);
+                    if (end >= 0) return html.substring(0, end + 1) + script + html.substring(end + 1);
+                }
+                return script + html;
+            }
+
+            private String escJs(String s) {
+                if (s == null) return "";
+                return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("<", "\\u003c");
             }
 
             @Override
