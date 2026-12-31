@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("flashnest", MODE_PRIVATE);
         store = new GameStore(this);
         NetCapture.init(this);
+        NetRecord.init(this);
         buildUi();
         switchTab(TAB_LOCAL);
     }
@@ -598,8 +599,20 @@ public class MainActivity extends Activity {
                     String method = request.getMethod();
                     if (method != null && !method.equalsIgnoreCase("GET")) return null;
                     String host = request.getUrl().getHost();
+                    String path = request.getUrl().getPath() == null ? "" : request.getUrl().getPath();
                     if (host == null || host.equals("127.0.0.1") || host.equals("localhost")) return null;
                     if (NetCapture.skipped(url, host)) return null;
+                    if (NetRecord.isFrameworkApi(host, path)) {
+                        // 框架接口（外壳后端）：下载真实响应并录制，供离线回放
+                        byte[] body = NetRecord.fetchAndRecord(url, request.getRequestHeaders());
+                        if (body == null) return null;
+                        String mime = NetCapture.guessMime(url);
+                        boolean isJs = url.toLowerCase(java.util.Locale.ROOT).endsWith(".js") || url.contains("log.js");
+                        String ct = isJs ? "application/javascript" : "application/json";
+                        Map<String, String> hdrs = new HashMap<String, String>();
+                        hdrs.put("Access-Control-Allow-Origin", "*");
+                        return new WebResourceResponse(ct, "utf-8", 200, "OK", hdrs, new ByteArrayInputStream(body));
+                    }
                     NetCapture.Fetched f = NetCapture.fetch(url, request.getRequestHeaders());
                     if (f == null || f.data == null) return null;
                     return wrapResponse(f);

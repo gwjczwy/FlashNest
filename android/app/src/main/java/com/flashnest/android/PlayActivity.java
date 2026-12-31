@@ -45,6 +45,7 @@ public class PlayActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 | WindowManager.LayoutParams.FLAG_FULLSCREEN);
 
+        NetRecord.init(this);
         final String id = getIntent().getStringExtra(EXTRA_ID);
         final GameStore store = new GameStore(this);
         final Game game = store.get(id);
@@ -94,8 +95,16 @@ public class PlayActivity extends Activity {
                     // 跨域请求（游戏在 sxiao.4399.com，API 在 h.api.4399.com）会先发 OPTIONS 预检，
                     // 必须回 200 并带 CORS 头，真正的 GET/POST 也要带 Access-Control-Allow-Origin 才不报 CORS。
                     if (isPlatformApi(host, path)) {
-                        android.util.Log.d("FNAPI", "mock " + request.getMethod() + " " + url + " host=" + host + " path=" + path);
+                        // 优先回放录制到的真实响应（框架流量离线回放）
                         String method = request.getMethod();
+                        if (method == null || !method.equalsIgnoreCase("OPTIONS")) {
+                            WebResourceResponse rec = NetRecord.replay(url, request.getRequestHeaders());
+                            if (rec != null) {
+                                android.util.Log.d("FNAPI", "replay " + url);
+                                return rec;
+                            }
+                        }
+                        android.util.Log.d("FNAPI", "mock " + request.getMethod() + " " + url + " host=" + host + " path=" + path);
                         // 外壳的请求带凭据（withCredentials），CORS 不允许回 '*'，要回映具体来源
                         String origin = "*";
                         Map<String, String> headers = new HashMap<String, String>();
