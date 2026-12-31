@@ -24,6 +24,8 @@ import android.widget.TextView;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.HashMap;
+import java.util.Map;
 
 /** 本地游戏播放页：全屏 WebView 加载 127.0.0.1 的本地播放页（Ruffle / H5 镜像）。重点做屏幕适配。 */
 public class PlayActivity extends Activity {
@@ -88,10 +90,22 @@ public class PlayActivity extends Activity {
                     if (host == null || host.equals("127.0.0.1") || host.equals("localhost")) return null;
                     String path = request.getUrl().getPath() == null ? "" : request.getUrl().getPath();
 
-                    // 平台 API / 上报 / 登录 / 存档接口：本地假应答，避免外壳因网络错误卡住或黑屏
+                    // 平台 API / 上报 / 登录 / 存档接口：本地假应答，避免外壳因网络错误卡住或黑屏。
+                    // 跨域请求（游戏在 sxiao.4399.com，API 在 h.api.4399.com）会先发 OPTIONS 预检，
+                    // 必须回 200 并带 CORS 头，真正的 GET/POST 也要带 Access-Control-Allow-Origin 才不报 CORS。
                     if (isPlatformApi(host, path)) {
+                        String method = request.getMethod();
+                        Map<String, String> headers = new HashMap<String, String>();
+                        headers.put("Access-Control-Allow-Origin", "*");
+                        headers.put("Access-Control-Allow-Headers", "content-type, x-requested-with, authorization");
+                        headers.put("Access-Control-Allow-Methods", "GET,POST,OPTIONS,PUT,DELETE");
+                        headers.put("Access-Control-Allow-Credentials", "true");
+                        if (method != null && method.equalsIgnoreCase("OPTIONS")) {
+                            return new WebResourceResponse("text/plain", "utf-8", 200, "OK", headers,
+                                    new ByteArrayInputStream(new byte[0]));
+                        }
                         String data = apiMockResponse(host, path);
-                        return new WebResourceResponse("application/json; charset=utf-8", "utf-8",
+                        return new WebResourceResponse("application/json", "utf-8", 200, "OK", headers,
                                 new ByteArrayInputStream(data.getBytes("UTF-8")));
                     }
 
